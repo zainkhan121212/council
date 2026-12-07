@@ -318,4 +318,36 @@ function probe(settings) {
   };
 }
 
-module.exports = { runAgent, probe, killTree, ClaudeStream, containment };
+/**
+ * How to start an interactive terminal tab of each kind.
+ * Returns { file, args } for node-pty, or { error } with a friendly fix.
+ */
+function terminalSpec(kind, settings) {
+  const fromSpec = s => ({ file: s.shell ? 'cmd.exe' : (s.cmd === 'node' ? (whereAll('node').find(p => /\.exe$/i.test(p)) || 'node.exe') : s.cmd),
+    args: s.shell ? ['/d', '/c', s.cmd.replace(/^"|"$/g, '')] : [...s.pre] });
+  if (kind === 'claude') {
+    const s = resolveClaude(settings);
+    return s ? fromSpec(s) : { error: 'Claude Code CLI not found. Set its path in Settings.' };
+  }
+  if (kind === 'codex') {
+    const s = resolveCodex(settings);
+    return s ? fromSpec(s) : { error: 'Codex CLI not installed. Run: npm install -g @openai/codex  then: codex login' };
+  }
+  if (kind === 'local') {
+    const lms = (settings.localCmd || '').trim();
+    if (lms) return { file: 'pwsh.exe', args: ['-NoLogo', '-Command', lms] };
+    const exe = whereAll('lms').find(p => /\.exe$/i.test(p)) ||
+      [path.join(process.env.USERPROFILE || '', '.lmstudio', 'bin', 'lms.exe')].find(p => fs.existsSync(p));
+    if (exe) return { file: exe, args: ['chat', ...(settings.localModel ? [settings.localModel] : [])] };
+    const ollama = whereAll('ollama').find(p => /\.exe$/i.test(p));
+    if (ollama) return { file: ollama, args: ['run', settings.localModel || 'qwen3'] };
+    return { error: 'No local model runner found. Install LM Studio (lmstudio.ai) or Ollama (ollama.com), download a model such as Qwen, then try again.' };
+  }
+  if (kind === 'bash') {
+    const b = gitBash();
+    return b ? { file: b, args: ['--login', '-i'] } : { error: 'Git Bash not found.' };
+  }
+  return { file: pwshExe(), args: ['-NoLogo'] };
+}
+
+module.exports = { runAgent, probe, killTree, ClaudeStream, containment, terminalSpec };

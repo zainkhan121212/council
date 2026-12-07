@@ -2,74 +2,132 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
   <title>Council</title>
+  <link rel="stylesheet" href="../node_modules/@xterm/xterm/css/xterm.css">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <aside id="side">
-    <div class="brand">Council <span class="sub">multi-agent</span></div>
+  <canvas id="bg" aria-hidden="true"></canvas>
 
-    <section class="box">
-      <div class="label">Project</div>
-      <div id="projectPath" class="path">No folder chosen</div>
-      <div class="row">
-        <button id="pickBtn">Choose folder…</button>
-        <button id="initBtn" class="hidden">Init git</button>
+  <div class="app">
+    <!-- ===== Top bar: brand + tabs ===== -->
+    <header class="topbar">
+      <div class="brand"><span class="logo"><i class="c1"></i><i class="c2"></i></span>COUNCIL</div>
+      <nav id="tabbar" class="tabbar" role="tablist"></nav>
+      <div class="newtab-wrap">
+        <button id="newTabBtn" class="iconbtn" title="New tab (Ctrl+Shift+T)">+</button>
+        <div id="newMenu" class="menu hidden" role="menu"></div>
       </div>
-      <div id="projectNote" class="note"></div>
-    </section>
+      <div class="grow"></div>
+      <button id="paletteBtn" class="kbdbtn" title="Command palette">Search or run a command <kbd>Ctrl Shift P</kbd></button>
+    </header>
 
-    <section class="box">
-      <div class="label">Agents</div>
-      <div id="agents"></div>
-    </section>
-
-    <section class="box grow">
-      <div class="label">Tasks <button id="newBtn" class="small">+ New</button></div>
-      <div id="taskList"></div>
-      <div id="totals" class="note totals"></div>
-    </section>
-
-    <button id="settingsBtn" class="ghost">⚙ Settings</button>
-  </aside>
-
-  <main id="main">
-    <div id="empty" class="empty">
-      <h1>Bring an idea to the council</h1>
-      <p>Opus proposes → GPT critiques → they agree → both vote who builds → the builder works on its own branch → the other reviews → you merge.</p>
-    </div>
-
-    <div id="composer" class="hidden">
-      <h2>New task</h2>
-      <textarea id="taskText" placeholder="Describe what you want built or changed…"></textarea>
-      <div class="row"><button id="startBtn" class="primary">Start council</button><button id="cancelNew" class="ghost">Cancel</button></div>
-    </div>
-
-    <div id="detail" class="hidden">
-      <header class="dhead">
-        <div>
-          <div id="dTitle" class="dtitle"></div>
-          <div id="dMeta" class="dmeta"></div>
+    <!-- ===== Sidebar ===== -->
+    <aside id="side" class="side">
+      <section class="box">
+        <div class="label">Project</div>
+        <div id="projectPath" class="path">No folder chosen</div>
+        <div class="row">
+          <button id="pickBtn">Choose folder…</button>
+          <button id="initBtn" class="hidden">Init git</button>
         </div>
-        <div id="dActions" class="row"></div>
-      </header>
-      <div class="split">
-        <div id="thread" class="thread"></div>
-        <div class="logwrap">
-          <div class="label">Live output</div>
-          <pre id="log"></pre>
+        <div id="projectNote" class="note"></div>
+      </section>
+
+      <section class="box">
+        <div class="label">Agents</div>
+        <div id="agents"></div>
+      </section>
+
+      <section class="box grow">
+        <div class="label">Council tasks <button id="newBtn" class="small">+ New</button></div>
+        <div id="taskList"></div>
+        <div id="totals" class="note totals"></div>
+      </section>
+
+      <section class="box">
+        <div class="label">Open terminals</div>
+        <div id="termList" class="termlist"></div>
+      </section>
+
+      <button id="settingsBtn" class="ghost">⚙ Settings</button>
+    </aside>
+
+    <!-- ===== Main ===== -->
+    <main id="main" class="main">
+      <!-- Council tab -->
+      <div id="councilPane" class="pane">
+        <div id="empty" class="empty">
+          <div class="eyebrow">MULTI-AGENT WORKSPACE</div>
+          <h1>Run a council of<br><span class="grad">coding agents</span></h1>
+          <p>Opus proposes → GPT critiques → they agree → both vote who builds → the builder works on its own branch → the other reviews → you merge.</p>
+          <div class="cta">
+            <button class="primary" data-cmd="task">New council task</button>
+            <button data-cmd="open:claude"><span class="dot claude"></span>Claude terminal</button>
+            <button data-cmd="open:codex"><span class="dot gpt"></span>GPT terminal</button>
+            <button data-cmd="open:local"><span class="dot local"></span>Local model</button>
+          </div>
+          <div class="hint">Tip: <kbd>Ctrl Shift P</kbd> every command · <kbd>Ctrl Shift T</kbd> new tab · <kbd>Ctrl Tab</kbd> switch tabs</div>
+        </div>
+
+        <div id="composer" class="hidden card-view">
+          <div class="eyebrow">NEW COUNCIL TASK</div>
+          <textarea id="taskText" placeholder="Describe what you want built or changed…"></textarea>
+          <div class="row"><button id="startBtn" class="primary">Start council</button><button id="cancelNew" class="ghost">Cancel</button></div>
+        </div>
+
+        <div id="detail" class="hidden">
+          <header class="dhead">
+            <div>
+              <div id="dTitle" class="dtitle"></div>
+              <div id="dMeta" class="dmeta"></div>
+            </div>
+            <div id="dActions" class="row"></div>
+          </header>
+          <div class="split">
+            <div id="thread" class="thread"></div>
+            <div class="logwrap">
+              <div class="label">Live output</div>
+              <pre id="log"></pre>
+            </div>
+          </div>
+        </div>
+
+        <div id="settings" class="hidden card-view">
+          <div class="eyebrow">SETTINGS</div>
+          <div id="settingsForm" class="form"></div>
+          <div class="row"><button id="saveSettings" class="primary">Save</button><button id="closeSettings" class="ghost">Close</button></div>
         </div>
       </div>
-    </div>
 
-    <div id="settings" class="hidden">
-      <h2>Settings</h2>
-      <div id="settingsForm" class="form"></div>
-      <div class="row"><button id="saveSettings" class="primary">Save</button><button id="closeSettings" class="ghost">Close</button></div>
-    </div>
-  </main>
+      <!-- Terminal tabs -->
+      <div id="termPane" class="pane hidden">
+        <div id="termHosts" class="termhosts"></div>
+        <div class="broadcast">
+          <div class="label">Send to</div>
+          <div id="bcTargets" class="bctargets"></div>
+          <input id="bcInput" placeholder="Type once, send to every ticked agent… (Enter)">
+          <button id="bcSend" class="primary">Send</button>
+          <button id="handoffBtn" title="Copy the text selected in this terminal into another tab">Hand off selection ▸</button>
+          <div id="handoffMenu" class="menu up hidden"></div>
+        </div>
+      </div>
+    </main>
+  </div>
 
+  <!-- Command palette -->
+  <div id="palette" class="overlay hidden">
+    <div class="palette">
+      <input id="paletteInput" placeholder="Type a command or search tabs and tasks…" autocomplete="off">
+      <div id="paletteList" class="plist"></div>
+    </div>
+  </div>
+
+  <script src="../node_modules/@xterm/xterm/lib/xterm.js"></script>
+  <script src="../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
+  <script src="bg.js"></script>
   <script src="renderer.js"></script>
+  <script src="tabs.js"></script>
 </body>
 </html>

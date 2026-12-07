@@ -12,6 +12,24 @@ A Windows desktop app where AI agents work as a **council** instead of just runn
 
 Until Codex is installed, Claude Sonnet stands in as the peer.
 
+## Tabs and terminals
+
+Next to the **Council** tab you can open as many terminal tabs as you like (**+**, or `Ctrl+Shift+T`):
+
+| Tab | What runs |
+|---|---|
+| **Claude** | Claude Code, interactive |
+| **GPT** | OpenAI Codex, interactive |
+| **Local** | An open-source model such as Qwen: LM Studio (`lms chat`) or Ollama (`ollama run qwen3`). Set the model in Settings → *Local model* |
+| **PowerShell** / **Bash** | Plain shells |
+
+They are real terminals (xterm.js + node-pty, the same engine VS Code uses) and start in your project folder.
+
+- **Send to**: type a message once at the bottom and send it to every ticked agent, e.g. ask Claude, GPT and Qwen the same question.
+- **Hand off selection**: select text in one tab (say, GPT's answer) and paste it into another (say, Claude) for a second opinion.
+- **Command palette**: `Ctrl+Shift+P` finds every command, tab and task.
+- **Shortcuts**: `Ctrl+Tab` switches tabs, `Ctrl+1…9` jumps to a tab, and `Ctrl+Shift+W` closes one. Inside a terminal, `Ctrl+C` copies when text is selected and `Ctrl+V` pastes. On the Council tab, `Ctrl+T` and `Ctrl+K` work too. Inside terminals those keys belong to the shell.
+
 ## Install
 
 Run `dist\Council-Setup-<version>.exe` (built with `npm run dist`). It installs for your user only, with Start menu and desktop shortcuts.

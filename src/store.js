@@ -17,7 +17,9 @@ const DEFAULT_SETTINGS = {
   maxCallsPerTask: 25,     // safety limit on AI calls per task, to protect your usage
   keepInTray: true,        // closing the window keeps Council (and running tasks) going in the tray
   autoResume: true,        // tasks cut off by quitting / a restart continue on next launch
-  startWithWindows: false  // launch Council (hidden in the tray) when Windows starts
+  startWithWindows: false, // launch Council (hidden in the tray) when Windows starts
+  localModel: "",         // model for the Local terminal tab (e.g. qwen3)
+  localCmd: "",           // custom command for the Local tab (blank = auto)
 };
 
 class Store {

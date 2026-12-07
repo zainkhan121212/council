@@ -28,7 +28,13 @@ let view = 'empty';
 function show(v) {
   view = v;
   for (const id of ['empty', 'composer', 'detail', 'settings']) $(id).classList.toggle('hidden', id !== v);
+  if (window.Tabs && Tabs.active !== 'council') Tabs.activate('council');
 }
+
+// Used by the tab bar and the command palette (tabs.js)
+window.councilBusyCount = () => state.tasks.filter(t => BUSY.includes(t.status)).length;
+window.councilTasks = () => state.tasks.map(t => ({ id: t.id, title: t.title, status: STATUS[t.status] || t.status }));
+window.councilSelect = id => select(id);
 
 // ---------- sidebar ----------
 async function refreshProject() {
@@ -67,6 +73,7 @@ function lockRow(c) {
 
 function renderList() {
   renderTotals();
+  if (window.Tabs) Tabs.refresh();
   const list = $('taskList');
   if (!state.tasks.length) { list.innerHTML = '<div class="note">No tasks yet.</div>'; return; }
   list.innerHTML = state.tasks.map(t => `
@@ -173,6 +180,8 @@ const FIELDS = [
   ['autoResume', 'Continue paused tasks when Council opens', 'true / false'],
   ['startWithWindows', 'Start Council (hidden) when Windows starts', 'true / false'],
   ['maxCallsPerTask', 'Max AI calls per task (usage safety)', '25'],
+  ['localModel', 'Local model for the Local tab (Ollama / LM Studio)', 'e.g. qwen3 — blank = default'],
+  ['localCmd', 'Custom command for the Local tab', 'blank = auto (lms chat / ollama run)'],
 ];
 const BOOLS = ['approveBeforeBuild', 'builderCommands', 'builderNetwork', 'claudeSandbox', 'keepInTray', 'autoResume', 'startWithWindows'];
 function openSettings() {

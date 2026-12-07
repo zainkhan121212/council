@@ -4,6 +4,7 @@ const { Store } = require('./src/store');
 const { Council } = require('./src/council');
 const { probe, containment } = require('./src/agents');
 const g = require('./src/git');
+const { Terminals } = require('./src/terminals');
 
 // Tests can use their own data folder (and so their own single-instance lock),
 // so they never touch the user's real tasks or their open Council window.
@@ -12,7 +13,7 @@ if (process.env.COUNCIL_USER_DATA) app.setPath('userData', process.env.COUNCIL_U
 // Only one Council at a time (a second copy would fight over the same task file).
 if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
 
-let win, tray, store, council;
+let win, tray, store, council, terminals;
 let quitting = false;
 let trayHintShown = false;
 const ICON = path.join(__dirname, 'assets', 'icon.png');
@@ -30,7 +31,7 @@ function showWindow() {
 function createWindow() {
   win = new BrowserWindow({
     width: 1400, height: 900, minWidth: 1000, minHeight: 650,
-    backgroundColor: '#0f1115', title: 'Council', icon: ICON,
+    backgroundColor: '#07080a', title: 'Council', icon: ICON,
     autoHideMenuBar: true, show: !startHidden,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
   });
@@ -56,6 +57,10 @@ function createWindow() {
   if (process.env.COUNCIL_SMOKE) {
     win.webContents.once('did-finish-load', () => setTimeout(async () => {
       const fs = require('fs');
+      if (process.env.COUNCIL_SMOKE_JS) { // optional: drive the UI first (open tabs etc.)
+        try { const r = await win.webContents.executeJavaScript(process.env.COUNCIL_SMOKE_JS); if (r !== undefined) console.log("SMOKE_JS:", JSON.stringify(r)); } catch (e) { console.error(e); }
+        await new Promise(r => setTimeout(r, +(process.env.COUNCIL_SMOKE_WAIT || 3000)));
+      }
       fs.writeFileSync(process.env.COUNCIL_SMOKE, (await win.webContents.capturePage()).toPNG());
       if (process.env.COUNCIL_SMOKE_TRAY) { // closing the window must hide to the tray, not quit
         win.close();
@@ -136,6 +141,13 @@ app.whenReady().then(() => {
   h('rework', (id, note) => council.rework(id, note));
   h('openPath', p => shell.openPath(p));
 
+  // Terminal tabs
+  terminals = new Terminals(send);
+  h('pty:create', opts => terminals.create({ ...opts, cwd: opts.cwd || store.data.project }, store.data.settings));
+  ipcMain.on('pty:write', (_e, id, data) => terminals.write(id, data));
+  ipcMain.on('pty:resize', (_e, id, cols, rows) => terminals.resize(id, cols, rows));
+  h('pty:kill', id => terminals.kill(id));
+
   tray = new Tray(nativeImage.createFromPath(ICON).resize({ width: 16, height: 16, quality: 'best' }));
   tray.on('click', showWindow);
   refreshTray();
@@ -148,6 +160,7 @@ app.whenReady().then(() => {
 
 app.on('before-quit', () => {
   quitting = true;
+  if (terminals) terminals.killAll();
   if (council) council.shutdown();
   else if (store) store.flush();
 });
