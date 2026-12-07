@@ -5,6 +5,14 @@ const os = require('os');
 const fs = require('fs');
 const { terminalSpec } = require('./agents');
 
+// A terminal tab is a fresh, normal session: drop markers that tell an agent it is running
+// inside another Claude Code session (they are present if Council itself was started from one).
+function cleanEnv() {
+  const env = { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' };
+  for (const k of Object.keys(env)) if (/^(CLAUDECODE|CLAUDE_CODE_(CHILD_SESSION|ENTRYPOINT|SSE_PORT|SESSION_ID))$/i.test(k)) delete env[k];
+  return env;
+}
+
 class Terminals {
   constructor(send) {
     this.send = send;   // (channel, payload) -> renderer
@@ -19,7 +27,7 @@ class Terminals {
     try {
       proc = pty.spawn(spec.file, spec.args, {
         name: 'xterm-256color', cols: cols || 100, rows: rows || 30, cwd: dir,
-        env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' },
+        env: cleanEnv(),
         useConptyDll: false,
       });
     } catch (e) { return { ok: false, error: `Could not start ${kind}: ${e.message}` }; }

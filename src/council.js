@@ -156,7 +156,9 @@ class Council extends EventEmitter {
 
   createTask(request) {
     if (!this.project) throw new Error('Choose a project folder first.');
-    const id = Date.now().toString(36);
+    // Unique even when several tasks start in the same millisecond
+    let id = Date.now().toString(36);
+    while (this.task(id)) id = (parseInt(id, 36) + 1).toString(36);
     const t = {
       id, request, title: request.split(/\r?\n/)[0].slice(0, 80),
       project: this.project, status: 'new', round: 0, messages: [], log: '',
