@@ -1,0 +1,42 @@
+// Tiny JSON-file store: settings, current project, and task history.
+const fs = require('fs');
+const path = require('path');
+
+const DEFAULT_SETTINGS = {
+  claudePath: '',          // blank = auto-detect
+  codexPath: '',           // blank = auto-detect
+  opusModel: 'opus',       // Claude Code model alias (leader / heavy builds)
+  sonnetModel: 'sonnet',   // Claude Code model alias (small tasks)
+  codexModel: '',          // blank = Codex default for your account
+  peer: 'gpt',             // who critiques the leader: 'gpt' or 'sonnet'
+  maxRounds: 3,            // debate rounds before asking you to break the tie
+  approveBeforeBuild: true, // pause for your OK before an agent writes code
+  builderCommands: true,   // builders may run commands (npm install, tests) in their own folder
+  builderNetwork: true,    // Codex builder may use the internet (needed for npm install)
+  maxCallsPerTask: 25      // safety limit on AI calls per task, to protect your usage
+};
+
+class Store {
+  constructor(dir) {
+    this.file = path.join(dir, 'council-data.json');
+    let data = {};
+    try { data = JSON.parse(fs.readFileSync(this.file, 'utf8')); } catch {}
+    this.data = {
+      settings: { ...DEFAULT_SETTINGS, ...(data.settings || {}) },
+      project: data.project || '',
+      tasks: data.tasks || [],
+    };
+    this._timer = null;
+  }
+  save() {
+    clearTimeout(this._timer);
+    this._timer = setTimeout(() => this.flush(), 300);
+  }
+  flush() {
+    clearTimeout(this._timer);
+    fs.mkdirSync(path.dirname(this.file), { recursive: true });
+    fs.writeFileSync(this.file, JSON.stringify(this.data, null, 2));
+  }
+}
+
+module.exports = { Store, DEFAULT_SETTINGS };

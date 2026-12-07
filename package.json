@@ -1,0 +1,14 @@
+{
+  "name": "council",
+  "version": "0.1.0",
+  "description": "Multi-agent council for Windows: Claude and GPT debate, agree, vote, then the right agent builds.",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron ."
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^45.6.1"
+  }
+}
