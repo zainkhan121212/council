@@ -11,7 +11,17 @@ const { Terminals } = require('./src/terminals');
 if (process.env.COUNCIL_USER_DATA) app.setPath('userData', process.env.COUNCIL_USER_DATA);
 
 // Only one Council at a time (a second copy would fight over the same task file).
-if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
+// If a *different* Council (another version or another install) is opened while one runs,
+// the running one hands over: it quits and starts the newly opened one, so an update is
+// never hidden behind an old window that is still open.
+const BUILD = { version: app.getVersion(), exe: process.execPath, args: process.argv.slice(1), cwd: process.cwd() };
+let gotLock = app.requestSingleInstanceLock(BUILD);
+if (!gotLock && process.env.COUNCIL_HANDOVER) { // the old copy is closing; wait for it (max ~15 s)
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  for (let i = 0; i < 30 && !gotLock; i++) { Atomics.wait(pause, 0, 0, 500); gotLock = app.requestSingleInstanceLock(BUILD); }
+}
+if (!gotLock) { app.quit(); process.exit(0); }
+delete process.env.COUNCIL_HANDOVER;
 
 let win, tray, store, council, terminals;
 let quitting = false;
@@ -32,8 +42,8 @@ function createWindow() {
   win = new BrowserWindow({
     width: 1400, height: 900, minWidth: 1000, minHeight: 650,
     backgroundColor: '#07080a', title: 'Council', icon: ICON,
-    autoHideMenuBar: true, show: !startHidden,
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
+    autoHideMenuBar: true, show: !startHidden && !process.env.COUNCIL_SMOKE, paintWhenInitiallyHidden: true, // self-tests render hidden, never over your screen
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: !process.env.COUNCIL_SMOKE },
   });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 
@@ -111,7 +121,25 @@ function applyLoginItem() {
   try { app.setLoginItemSettings({ openAtLogin: open, path: process.execPath, args }); } catch {}
 }
 
-app.on('second-instance', showWindow);
+app.on('second-instance', async (_e, _argv, _cwd, other) => {
+  const different = other && other.exe && (other.exe.toLowerCase() !== BUILD.exe.toLowerCase() || other.version !== BUILD.version);
+  if (!different || quitting) return showWindow();
+  const n = council ? council.runningCount() : 0;
+  if (n) {
+    const r = await dialog.showMessageBox(win && win.isVisible() ? win : undefined, {
+      type: 'question', buttons: ['Switch now', 'Keep this one'], defaultId: 0, cancelId: 1, title: 'Another Council was opened',
+      message: `You opened Council ${other.version}, but Council ${BUILD.version} is still running.`,
+      detail: `${n} task(s) are working. If you switch, they pause and continue in the new Council.`,
+    });
+    if (r.response !== 0) return showWindow();
+  }
+  const { spawn } = require('child_process');
+  app.once('will-quit', () => {
+    spawn(other.exe, other.args || [], { cwd: other.cwd, detached: true, stdio: 'ignore', env: { ...process.env, COUNCIL_HANDOVER: '1' } }).unref();
+  });
+  quitting = true;
+  app.quit();
+});
 
 app.whenReady().then(() => {
   app.setAppUserModelId('com.council.desktop');
