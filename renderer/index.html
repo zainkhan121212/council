@@ -11,19 +11,19 @@
   <canvas id="bg" aria-hidden="true"></canvas>
 
   <div class="app">
-    <!-- ===== Top bar: brand + tabs ===== -->
+    <!-- Top bar: name, tabs, search -->
     <header class="topbar">
-      <div class="brand"><span class="logo"><i class="c1"></i><i class="c2"></i></span>COUNCIL</div>
-      <nav id="tabbar" class="tabbar" role="tablist"></nav>
+      <div class="brand"><span class="logo"><i class="c1"></i><i class="c2"></i></span>Council</div>
+      <nav id="tabbar" class="tabbar" role="tablist"><div id="tabs" class="tabs"></div><span id="tabInk" class="ink"></span></nav>
       <div class="newtab-wrap">
-        <button id="newTabBtn" class="iconbtn" title="New tab (Ctrl+Shift+T)">+</button>
+        <button id="newTabBtn" class="iconbtn" title="New tab (Ctrl+Shift+T)" aria-label="New tab">+</button>
         <div id="newMenu" class="menu hidden" role="menu"></div>
       </div>
       <div class="grow"></div>
-      <button id="paletteBtn" class="kbdbtn" title="Command palette">Search or run a command <kbd>Ctrl Shift P</kbd></button>
+      <button id="paletteBtn" class="search" title="Command palette">Search or run a command <kbd>Ctrl Shift P</kbd></button>
     </header>
 
-    <!-- ===== Sidebar ===== -->
+    <!-- Sidebar -->
     <aside id="side" class="side">
       <section class="box">
         <div class="label">Project</div>
@@ -41,40 +41,54 @@
       </section>
 
       <section class="box grow">
-        <div class="label">Council tasks <button id="newBtn" class="small">+ New</button></div>
+        <div class="label">Council tasks <button id="newBtn" class="small" title="New council task (Ctrl+Shift+N)">New</button></div>
         <div id="taskList"></div>
         <div id="totals" class="note totals"></div>
       </section>
 
       <section class="box">
-        <div class="label">Open terminals</div>
+        <div class="label">Terminals</div>
         <div id="termList" class="termlist"></div>
       </section>
 
-      <button id="settingsBtn" class="ghost">⚙ Settings</button>
+      <button id="settingsBtn" class="ghost">Settings</button>
     </aside>
 
-    <!-- ===== Main ===== -->
+    <!-- Main -->
     <main id="main" class="main">
-      <!-- Council tab -->
       <div id="councilPane" class="pane">
-        <div id="empty" class="empty">
-          <div class="eyebrow">MULTI-AGENT WORKSPACE</div>
-          <h1>Run a council of<br><span class="grad">coding agents</span></h1>
-          <p>Opus proposes → GPT critiques → they agree → both vote who builds → the builder works on its own branch → the other reviews → you merge.</p>
-          <div class="cta">
-            <button class="primary" data-cmd="task">New council task</button>
-            <button data-cmd="open:claude"><span class="dot claude"></span>Claude terminal</button>
-            <button data-cmd="open:codex"><span class="dot gpt"></span>GPT terminal</button>
-            <button data-cmd="open:local"><span class="dot local"></span>Local model</button>
+        <!-- Home: what you need, nothing else -->
+        <div id="empty" class="home">
+          <h1 id="homeTitle">No project open</h1>
+          <p id="homeSub" class="sub">Choose a folder on the left. Terminals work anywhere; council tasks need the folder to be a git repository.</p>
+
+          <div class="cols">
+            <section>
+              <h2>Start</h2>
+              <div id="startList" class="actions"></div>
+            </section>
+            <section>
+              <h2>Recent tasks</h2>
+              <div id="recentList" class="recent"></div>
+            </section>
           </div>
-          <div class="hint">Tip: <kbd>Ctrl Shift P</kbd> every command · <kbd>Ctrl Shift T</kbd> new tab · <kbd>Ctrl Tab</kbd> switch tabs</div>
+
+          <section class="howto">
+            <h2>How a council task runs</h2>
+            <ol>
+              <li>Opus writes a plan for your request.</li>
+              <li>GPT critiques it. They revise until both agree, or you decide.</li>
+              <li>Both vote on who builds it: Sonnet for small changes, Opus or GPT for larger ones.</li>
+              <li>The builder works on its own branch. The other model reviews the diff.</li>
+              <li>You merge it, ask for rework, or reject it.</li>
+            </ol>
+          </section>
         </div>
 
-        <div id="composer" class="hidden card-view">
-          <div class="eyebrow">NEW COUNCIL TASK</div>
-          <textarea id="taskText" placeholder="Describe what you want built or changed…"></textarea>
-          <div class="row"><button id="startBtn" class="primary">Start council</button><button id="cancelNew" class="ghost">Cancel</button></div>
+        <div id="composer" class="hidden form-view">
+          <h2 class="viewtitle">New council task</h2>
+          <textarea id="taskText" placeholder="What should be built or changed? Be as specific as you would be with a colleague."></textarea>
+          <div class="row"><button id="startBtn" class="primary">Start council</button><button id="cancelNew" class="ghost">Cancel</button><span class="note">Ctrl+Enter to start</span></div>
         </div>
 
         <div id="detail" class="hidden">
@@ -94,8 +108,8 @@
           </div>
         </div>
 
-        <div id="settings" class="hidden card-view">
-          <div class="eyebrow">SETTINGS</div>
+        <div id="settings" class="hidden form-view">
+          <h2 class="viewtitle">Settings</h2>
           <div id="settingsForm" class="form"></div>
           <div class="row"><button id="saveSettings" class="primary">Save</button><button id="closeSettings" class="ghost">Close</button></div>
         </div>
@@ -105,11 +119,11 @@
       <div id="termPane" class="pane hidden">
         <div id="termHosts" class="termhosts"></div>
         <div class="broadcast">
-          <div class="label">Send to</div>
+          <span class="bclabel">Send to</span>
           <div id="bcTargets" class="bctargets"></div>
-          <input id="bcInput" placeholder="Type once, send to every ticked agent… (Enter)">
-          <button id="bcSend" class="primary">Send</button>
-          <button id="handoffBtn" title="Copy the text selected in this terminal into another tab">Hand off selection ▸</button>
+          <input id="bcInput" placeholder="Type once, send to every ticked terminal (Enter)">
+          <button id="bcSend">Send</button>
+          <button id="handoffBtn" title="Paste the text selected in this terminal into another tab">Hand off selection</button>
           <div id="handoffMenu" class="menu up hidden"></div>
         </div>
       </div>
@@ -118,12 +132,13 @@
 
   <!-- Command palette -->
   <div id="palette" class="overlay hidden">
-    <div class="palette">
-      <input id="paletteInput" placeholder="Type a command or search tabs and tasks…" autocomplete="off">
+    <div class="palette" id="paletteBox">
+      <input id="paletteInput" placeholder="Type a command, or search tabs and tasks" autocomplete="off">
       <div id="paletteList" class="plist"></div>
     </div>
   </div>
 
+  <script src="motion.js"></script>
   <script src="../node_modules/@xterm/xterm/lib/xterm.js"></script>
   <script src="../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
   <script src="bg.js"></script>

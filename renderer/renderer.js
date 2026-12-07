@@ -3,31 +3,36 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 const WHO = {
-  opus: { name: 'Claude Opus', tag: 'LEAD', cls: 'opus' },
-  sonnet: { name: 'Claude Sonnet', tag: 'BUILDER', cls: 'sonnet' },
-  gpt: { name: 'GPT · Codex', tag: 'PEER', cls: 'gpt' },
+  opus: { name: 'Claude Opus', tag: 'lead', cls: 'opus' },
+  sonnet: { name: 'Claude Sonnet', tag: 'builder', cls: 'sonnet' },
+  gpt: { name: 'GPT (Codex)', tag: 'peer', cls: 'gpt' },
   system: { name: 'Council', tag: '', cls: 'system' },
   user: { name: 'You', tag: '', cls: 'user' },
 };
 const KIND = {
-  proposal: 'Proposal', critique: 'Critique', agree: 'Agrees ✓', vote: 'Vote', build: 'Build summary',
-  approve: 'Review: approve ✓', changes: 'Review: changes requested', note: '', error: 'Error',
+  proposal: 'Proposal', critique: 'Critique', agree: 'Agrees', vote: 'Vote', build: 'Build summary',
+  approve: 'Review: approved', changes: 'Review: changes requested', note: '', error: 'Error',
 };
 const STATUS = {
-  new: 'New', debating: 'Debating…', deadlock: 'Needs your call', routing: 'Voting…',
-  'awaiting-build': 'Ready to build', building: 'Building…', reviewing: 'Reviewing…',
+  new: 'New', debating: 'Debating', deadlock: 'Needs your decision', routing: 'Voting',
+  'awaiting-build': 'Ready to build', building: 'Building', reviewing: 'Reviewing',
   'awaiting-merge': 'Ready to merge', merged: 'Merged', rejected: 'Rejected', failed: 'Failed', cancelled: 'Stopped',
-  interrupted: 'Paused (app was closed)', clash: 'Merge clash', resolving: 'Fixing clash…',
+  interrupted: 'Paused (app was closed)', clash: 'Merge clash', resolving: 'Fixing clash',
 };
 const BUSY = ['debating', 'routing', 'building', 'reviewing', 'resolving'];
 
 let state = { settings: {}, project: '', tasks: [] };
 let selected = null;
 let view = 'empty';
+const seenTasks = new Set();      // rows already on screen (only new rows animate in)
+const lastStatus = new Map();     // to notice the moments that matter (ready, merged)
 
 function show(v) {
+  const changed = v !== view;
   view = v;
   for (const id of ['empty', 'composer', 'detail', 'settings']) $(id).classList.toggle('hidden', id !== v);
+  if (changed) Motion.enter($(v));
+  if (v === 'empty') renderRecent(true);
   if (window.Tabs && Tabs.active !== 'council') Tabs.activate('council');
 }
 
@@ -36,16 +41,27 @@ window.councilBusyCount = () => state.tasks.filter(t => BUSY.includes(t.status))
 window.councilTasks = () => state.tasks.map(t => ({ id: t.id, title: t.title, status: STATUS[t.status] || t.status }));
 window.councilSelect = id => select(id);
 
+const ago = ts => {
+  const s = Math.max(0, (Date.now() - new Date(ts)) / 1000);
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  return new Date(ts).toLocaleDateString();
+};
+
 // ---------- sidebar ----------
 async function refreshProject() {
   $('projectPath').textContent = state.project || 'No folder chosen';
   const st = await api.projectStatus();
   const note = $('projectNote');
   $('initBtn').classList.add('hidden');
-  if (!st) note.textContent = '';
-  else if (!st.repo) { note.textContent = 'Not a git repo. Builds need git.'; $('initBtn').classList.remove('hidden'); }
-  else if (!st.hasCommit) { note.textContent = 'Git repo has no commits yet.'; $('initBtn').classList.remove('hidden'); }
-  else note.textContent = `git · ${st.branch}`;
+  let sub;
+  if (!st) { note.textContent = ''; sub = 'Choose a folder on the left. Terminals work anywhere; council tasks need the folder to be a git repository.'; }
+  else if (!st.repo) { note.textContent = 'Not a git repository. Council tasks need git.'; $('initBtn').classList.remove('hidden'); sub = `${state.project} is not a git repository yet. Use Init git on the left to start council tasks here.`; }
+  else if (!st.hasCommit) { note.textContent = 'Git repository with no commits yet.'; $('initBtn').classList.remove('hidden'); sub = `${state.project} has no commits yet. Init git commits the current files so tasks can branch from them.`; }
+  else { note.textContent = `On branch ${st.branch}`; sub = `${state.project}, on branch ${st.branch}. Terminals open here.`; }
+  $('homeTitle').textContent = state.project ? state.project.split(/[\\/]/).filter(Boolean).pop() : 'No project open';
+  $('homeSub').textContent = sub;
 }
 
 async function refreshAgents() {
@@ -54,8 +70,8 @@ async function refreshAgents() {
   const row = (label, r, fix) => `<div class="agent"><span class="dot ${r.ok ? 'ok' : 'bad'}"></span><b>${label}</b>
     <span class="note">${esc(r.ok ? r.detail : r.detail === 'not installed' ? fix : r.detail)}</span></div>`;
   $('agents').innerHTML =
-    row('Claude (Opus / Sonnet)', p.claude, 'not found — set path in Settings') +
-    row('GPT (Codex CLI)', p.codex, 'not installed — npm i -g @openai/codex') +
+    row('Claude (Opus, Sonnet)', p.claude, 'Not found. Set its path in Settings.') +
+    row('GPT (Codex CLI)', p.codex, 'Not installed. Run: npm i -g @openai/codex') +
     (p.codex.ok ? '' : '<div class="note">Until Codex is installed, Sonnet stands in as the peer.</div>') +
     lockRow(p.containment);
 }
@@ -63,17 +79,18 @@ async function refreshAgents() {
 function lockRow(c) {
   if (!c) return '';
   const claude = {
-    sandbox: ['ok', 'Claude builders: locked to their task folder (Windows sandbox)'],
-    guard: ['warn', 'Claude builders: guard only — install Codex for the full sandbox lock'],
-    'no-commands': ['ok', 'Claude builders: can edit files only (commands turned off)'],
-  }[c.claude] || ['warn', 'Claude builders: unknown'];
+    sandbox: ['ok', 'Claude builders are locked to their task folder'],
+    guard: ['warn', 'Claude builders run behind the guard only. Install Codex for the sandbox.'],
+    'no-commands': ['ok', 'Claude builders can edit files but not run commands'],
+  }[c.claude] || ['warn', 'Claude builders: lock status unknown'];
   return `<div class="agent lock"><span class="dot ${claude[0]}"></span><span class="note">${claude[1]}</span></div>
-    <div class="agent lock"><span class="dot ok"></span><span class="note">GPT builders: locked to their task folder (Windows sandbox)</span></div>`;
+    <div class="agent lock"><span class="dot ok"></span><span class="note">GPT builders are locked to their task folder</span></div>`;
 }
 
 function renderList() {
   renderTotals();
   if (window.Tabs) Tabs.refresh();
+  if (view === 'empty') renderRecent();
   const list = $('taskList');
   if (!state.tasks.length) { list.innerHTML = '<div class="note">No tasks yet.</div>'; return; }
   list.innerHTML = state.tasks.map(t => `
@@ -81,7 +98,22 @@ function renderList() {
       <div class="ttitle">${esc(t.title)}</div>
       <div class="tstatus s-${t.status}">${BUSY.includes(t.status) ? '<span class="spin"></span>' : ''}${STATUS[t.status] || t.status}</div>
     </div>`).join('');
-  for (const el of list.querySelectorAll('.task')) el.onclick = () => select(el.dataset.id);
+  const fresh = [];
+  for (const el of list.querySelectorAll('.task')) {
+    el.onclick = () => select(el.dataset.id);
+    if (!seenTasks.has(el.dataset.id)) { seenTasks.add(el.dataset.id); fresh.push(el); }
+  }
+  Motion.stagger(fresh, { step: 20 });
+}
+
+function renderRecent(animate) {
+  const el = $('recentList');
+  const recent = state.tasks.slice(0, 5);
+  el.innerHTML = recent.length ? recent.map(t => `<button class="rtask" data-id="${t.id}">
+      <span class="ttl">${esc(t.title)}</span><span class="st s-${t.status}">${STATUS[t.status] || t.status} · ${ago(t.updatedAt || t.createdAt || Date.now())}</span></button>`).join('')
+    : '<div class="more">No tasks yet. A task is one request, for example “add a login page”.</div>';
+  for (const b of el.querySelectorAll('.rtask')) b.onclick = () => select(b.dataset.id);
+  if (animate) Motion.stagger(el.children, { step: 18 });
 }
 
 // ---------- usage ----------
@@ -89,8 +121,8 @@ function usageText(u) {
   if (!u || !u.calls) return 'no AI calls yet';
   const k = n => n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n);
   const mins = u.seconds >= 60 ? `${Math.floor(u.seconds / 60)}m ${u.seconds % 60}s` : `${u.seconds}s`;
-  return `${u.calls} AI calls · ${k(u.tokens)} tokens · ${mins}` +
-    (u.cost ? ` · Claude ≈ $${u.cost.toFixed(2)} (API-price estimate)` : '');
+  return `${u.calls} AI calls, ${k(u.tokens)} tokens, ${mins}` +
+    (u.cost ? `, Claude about $${u.cost.toFixed(2)} at API prices` : '');
 }
 function renderTotals() {
   const tot = { calls: 0, tokens: 0, cost: 0, seconds: 0 };
@@ -106,10 +138,16 @@ function select(id) {
   show('detail');
 }
 
+// Buttons answer at once (pressed state), and if the action takes longer than ~120 ms
+// they show that it is working, so nothing ever feels ignored (Doherty threshold).
 function btn(label, fn, cls = '') {
   const b = document.createElement('button');
   b.textContent = label; if (cls) b.className = cls;
-  b.onclick = async () => { b.disabled = true; try { await fn(); } finally { b.disabled = false; } };
+  b.onclick = async () => {
+    b.disabled = true;
+    const slow = setTimeout(() => b.classList.add('busy'), 120);
+    try { await fn(); } finally { clearTimeout(slow); b.classList.remove('busy'); b.disabled = false; }
+  };
   return b;
 }
 
@@ -117,71 +155,76 @@ function renderDetail(resetLog) {
   const t = state.tasks.find(x => x.id === selected);
   if (!t) { show('empty'); return; }
   $('dTitle').textContent = t.title;
-  const peer = t.peer ? WHO[t.peer].name : '—';
-  $('dMeta').innerHTML = `<span class="pill s-${t.status}">${STATUS[t.status]}</span>
-    Round ${t.round || 0} · Peer: ${esc(peer)} · Builder: ${t.executor ? esc(WHO[t.executor].name) : '—'}
+  const peer = t.peer ? WHO[t.peer].name : 'none';
+  $('dMeta').innerHTML = `<span class="stat s-${t.status}">${STATUS[t.status]}</span>
+    Round ${t.round || 0} · Peer: ${esc(peer)} · Builder: ${t.executor ? esc(WHO[t.executor].name) : 'not chosen'}
     ${t.wt ? ` · Branch <code>${esc(t.wt.branch)}</code>` : ''}
     <br>Usage: ${usageText(t.usage)}`;
 
   const a = $('dActions'); a.innerHTML = '';
   if (BUSY.includes(t.status)) a.append(btn('Stop', () => api.cancel(t.id), 'danger'));
   if (t.status === 'deadlock') {
-    a.append(btn("Accept lead's plan", () => api.acceptLeadPlan(t.id), 'primary'));
     a.append(btn('One more round', () => api.extraRound(t.id)));
+    a.append(btn('Use the lead’s plan', () => api.acceptLeadPlan(t.id), 'primary'));
   }
   if (t.status === 'awaiting-build') {
     const sel = document.createElement('select');
     sel.innerHTML = ['sonnet', 'opus', 'gpt'].map(w => `<option value="${w}" ${t.executor === w ? 'selected' : ''}>Build with ${WHO[w].name}</option>`).join('');
     sel.onchange = () => api.setExecutor(t.id, sel.value);
-    a.append(sel, btn('Approve & build', () => api.approveBuild(t.id), 'primary'));
+    a.append(sel, btn('Build', () => api.approveBuild(t.id), 'primary'));
   }
   if (t.status === 'interrupted') a.append(btn('Resume', () => api.resume(t.id), 'primary'));
   if (t.status === 'clash') {
-    a.append(btn('Let AI fix the clash', () => api.fixClash(t.id), 'primary'));
     if (t.wt) a.append(btn('Open task folder', () => api.openPath(t.wt.dir)));
     a.append(btn('Reject', () => confirm('Throw away this task’s work?') && api.reject(t.id), 'danger'));
+    a.append(btn('Let AI fix the clash', () => api.fixClash(t.id), 'primary'));
   }
   if (t.status === 'awaiting-merge') {
     if (t.wt) a.append(btn('Open task folder', () => api.openPath(t.wt.dir)));
+    a.append(btn('Reject', () => confirm('Throw away this task’s work?') && api.reject(t.id), 'danger'));
     a.append(btn('Rework', () => api.rework(t.id, prompt('Optional note for the builder:') || '')));
     a.append(btn('Merge', () => api.merge(t.id), 'primary'));
-    a.append(btn('Reject', () => confirm('Throw away this task’s work?') && api.reject(t.id), 'danger'));
   }
   if (['failed', 'cancelled'].includes(t.status)) a.append(btn('Retry', () => api.retry(t.id), 'primary'));
-  if (!BUSY.includes(t.status)) a.append(btn('Delete', () => confirm('Delete this task (and its unmerged branch)?') && api.remove(t.id), 'ghost'));
+  if (!BUSY.includes(t.status)) a.prepend(btn('Delete', () => confirm('Delete this task (and its unmerged branch)?') && api.remove(t.id), 'ghost'));
 
+  const thread = $('thread');
+  const before = thread.children.length;
   const req = `<div class="msg user"><div class="mh"><b>You</b><span class="kind">Request</span></div><div class="mb">${esc(t.request)}</div></div>`;
-  $('thread').innerHTML = req + t.messages.map(m => {
+  thread.innerHTML = req + t.messages.map(m => {
     const w = WHO[m.who] || WHO.system;
+    const tag = m.who === t.peer && m.who !== 'gpt' ? 'peer' : w.tag;
     return `<div class="msg ${w.cls} k-${m.kind}">
-      <div class="mh"><b>${w.name}</b>${w.tag && m.who === t.peer && m.who !== 'gpt' ? '<span class="tag">PEER</span>' : w.tag ? `<span class="tag">${w.tag}</span>` : ''}
+      <div class="mh"><b>${w.name}</b>${tag ? `<span class="tag">${tag}</span>` : ''}
         <span class="kind">${KIND[m.kind] ?? ''}</span><span class="time">${new Date(m.at).toLocaleTimeString()}</span></div>
       <div class="mb">${esc(m.text)}</div></div>`;
   }).join('') + (t.review && t.review.stat ? `<div class="msg system"><div class="mh"><b>Changes</b></div><div class="mb mono">${esc(t.review.stat)}</div></div>` : '');
-  $('thread').scrollTop = $('thread').scrollHeight;
+  // new messages rise in one after another; a full redraw (opening the task) staggers everything
+  Motion.stagger([...thread.children].slice(resetLog ? 0 : before), { step: 24, max: 8 });
+  thread.scrollTop = thread.scrollHeight;
 
   if (resetLog) { $('log').textContent = t.log || ''; $('log').scrollTop = $('log').scrollHeight; }
 }
 
 // ---------- settings ----------
 const FIELDS = [
-  ['claudePath', 'Claude CLI path', 'blank = auto-detect'],
-  ['codexPath', 'Codex CLI path', 'blank = auto-detect'],
-  ['opusModel', 'Lead / heavy model (Claude)', 'e.g. opus'],
+  ['claudePath', 'Claude CLI path', 'blank = find it automatically'],
+  ['codexPath', 'Codex CLI path', 'blank = find it automatically'],
+  ['opusModel', 'Lead and large-task model (Claude)', 'e.g. opus'],
   ['sonnetModel', 'Small-task model (Claude)', 'e.g. sonnet'],
   ['codexModel', 'GPT model for Codex', 'blank = your Codex default'],
   ['peer', 'Peer critic', 'gpt or sonnet'],
-  ['maxRounds', 'Max debate rounds', '3'],
+  ['maxRounds', 'Most debate rounds before you decide', '3'],
   ['approveBeforeBuild', 'Ask me before building', 'true / false'],
   ['builderCommands', 'Builders can run commands (npm, tests)', 'true / false'],
   ['builderNetwork', 'Builders can use the internet (npm install)', 'true / false'],
   ['claudeSandbox', 'Lock Claude builders in the Windows sandbox', 'true / false'],
-  ['keepInTray', 'Keep running in the tray when I close the window', 'true / false'],
+  ['keepInTray', 'Keep running in the tray when the window closes', 'true / false'],
   ['autoResume', 'Continue paused tasks when Council opens', 'true / false'],
-  ['startWithWindows', 'Start Council (hidden) when Windows starts', 'true / false'],
-  ['maxCallsPerTask', 'Max AI calls per task (usage safety)', '25'],
-  ['localModel', 'Local model for the Local tab (Ollama / LM Studio)', 'e.g. qwen3 — blank = default'],
-  ['localCmd', 'Custom command for the Local tab', 'blank = auto (lms chat / ollama run)'],
+  ['startWithWindows', 'Start Council (hidden) with Windows', 'true / false'],
+  ['maxCallsPerTask', 'Most AI calls per task', '25'],
+  ['localModel', 'Model for the Local model tab', 'e.g. qwen3, blank = default'],
+  ['localCmd', 'Custom command for the Local model tab', 'blank = lms chat or ollama run'],
 ];
 const BOOLS = ['approveBeforeBuild', 'builderCommands', 'builderNetwork', 'claudeSandbox', 'keepInTray', 'autoResume', 'startWithWindows'];
 function openSettings() {
@@ -201,6 +244,7 @@ async function saveSettings() {
   }
   state.settings = await api.saveSettings(s);
   refreshAgents();
+  Tabs.flash('Settings saved');
   show(selected ? 'detail' : 'empty');
 }
 
@@ -215,22 +259,41 @@ $('newBtn').onclick = () => { show('composer'); $('taskText').focus(); };
 $('cancelNew').onclick = () => show(selected ? 'detail' : 'empty');
 $('startBtn').onclick = async () => {
   const text = $('taskText').value.trim();
-  if (!text) return;
+  if (!text) { $('taskText').focus(); return; }
+  const b = $('startBtn'); b.disabled = true;
+  const slow = setTimeout(() => b.classList.add('busy'), 120);
   try {
     const t = await api.newTask(text);
     $('taskText').value = '';
     if (!state.tasks.find(x => x.id === t.id)) state.tasks.unshift(t);
     select(t.id);
   } catch (e) { alert(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')); }
+  finally { clearTimeout(slow); b.classList.remove('busy'); b.disabled = false; }
 };
+$('taskText').onkeydown = e => { if (e.key === 'Enter' && e.ctrlKey) { e.preventDefault(); $('startBtn').click(); } };
 $('settingsBtn').onclick = openSettings;
 $('saveSettings').onclick = saveSettings;
 $('closeSettings').onclick = () => show(selected ? 'detail' : 'empty');
+
+// Peak-end: the two moments people remember are "it's ready for me" and "it's done".
+// Each gets one calm, clear signal; everything in between stays quiet.
+function notice(t) {
+  const prev = lastStatus.get(t.id);
+  lastStatus.set(t.id, t.status);
+  if (!prev || prev === t.status) return;
+  if (t.status === 'merged') {
+    Tabs.flash(`Merged: ${t.title}`, true);
+    const row = $('taskList').querySelector(`[data-id="${t.id}"]`);
+    if (row) Motion.enter(row, 'just-merged');
+  } else if (t.status === 'awaiting-merge') Tabs.flash(`Ready for your review: ${t.title}`);
+  else if (t.status === 'deadlock') Tabs.flash(`Needs your decision: ${t.title}`);
+}
 
 api.on('task', t => {
   const i = state.tasks.findIndex(x => x.id === t.id);
   if (i >= 0) state.tasks[i] = t; else state.tasks.unshift(t);
   renderList();
+  notice(t);
   if (t.id === selected && view === 'detail') renderDetail(false);
 });
 api.on('log', ({ id, chunk }) => {
@@ -248,7 +311,9 @@ api.on('removed', id => {
 
 (async () => {
   state = await api.state();
+  for (const t of state.tasks) { seenTasks.add(t.id); lastStatus.set(t.id, t.status); }
   renderList();
+  renderRecent(true);
   refreshProject();
   refreshAgents();
 })();

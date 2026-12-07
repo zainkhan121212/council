@@ -1,24 +1,24 @@
 // Tabs: the Council tab plus any number of terminal tabs (Claude, GPT, local model,
-// PowerShell, Git Bash). Also the command palette, "send to many" broadcast bar,
-// selection hand-off between agents, and keyboard shortcuts.
+// PowerShell, Git Bash). Also the command palette, "send to many" bar, selection hand-off,
+// keyboard shortcuts, and the Start list on the home screen.
 window.Tabs = (() => {
   const api = window.council;
   const $ = id => document.getElementById(id);
   const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
   const KINDS = {
-    claude: { label: 'Claude', cls: 'claude', desc: 'Claude Code, interactive' },
-    codex: { label: 'GPT', cls: 'gpt', desc: 'OpenAI Codex, interactive' },
-    local: { label: 'Local', cls: 'local', desc: 'Open-source model (LM Studio / Ollama — e.g. Qwen)' },
+    claude: { label: 'Claude', cls: 'claude', desc: 'Claude Code in a terminal' },
+    codex: { label: 'GPT', cls: 'gpt', desc: 'OpenAI Codex in a terminal' },
+    local: { label: 'Local model', cls: 'local', desc: 'Qwen or another model via LM Studio or Ollama' },
     pwsh: { label: 'PowerShell', cls: 'shell', desc: 'Plain PowerShell' },
     bash: { label: 'Bash', cls: 'shell', desc: 'Git Bash' },
   };
   const THEME = {
-    background: '#00000000', foreground: '#e6e6ea', cursor: '#f0f0f2', cursorAccent: '#0a0b0e',
-    selectionBackground: '#ffffff33', black: '#1b1d23', red: '#ff6b6b', green: '#3ddc97', yellow: '#f5c26b',
-    blue: '#7aa2f7', magenta: '#c49cff', cyan: '#5fd7e6', white: '#d7d7dc', brightBlack: '#5c6170',
-    brightRed: '#ff8787', brightGreen: '#69f0b0', brightYellow: '#ffd88a', brightBlue: '#9ab8ff',
-    brightMagenta: '#d7b8ff', brightCyan: '#8be9f5', brightWhite: '#ffffff',
+    background: '#00000000', foreground: '#e4e4e7', cursor: '#e4e4e7', cursorAccent: '#0a0b0e',
+    selectionBackground: '#ffffff30', black: '#1b1d23', red: '#e5646a', green: '#3fbf88', yellow: '#d9a548',
+    blue: '#7f9bd6', magenta: '#b39ddb', cyan: '#5fb8c9', white: '#d4d4d8', brightBlack: '#5c6170',
+    brightRed: '#f08080', brightGreen: '#6fd6a5', brightYellow: '#e8c071', brightBlue: '#9fb5e6',
+    brightMagenta: '#cbb8ea', brightCyan: '#8fd0dc', brightWhite: '#ffffff',
   };
 
   const tabs = [];          // { id, kind, title, term, fit, el, alive, unread }
@@ -26,39 +26,68 @@ window.Tabs = (() => {
   let active = 'council';
   let seq = 0;
 
-  // ---------- tab bar ----------
+  // ---------- frequency of use: what you use most comes first ----------
+  const uses = JSON.parse(localStorage.getItem('council.uses') || '{}');
+  function bump(key) { uses[key] = (uses[key] || 0) + 1; localStorage.setItem('council.uses', JSON.stringify(uses)); }
+  const byUse = list => list.map((c, i) => ({ c, i })).sort((a, b) => (uses[b.c.key] || 0) - (uses[a.c.key] || 0) || a.i - b.i).map(x => x.c);
+
+  // ---------- tab bar, with one ink line that slides between tabs ----------
+  const ink = $('tabInk');
+  const edge = { l: 0, r: 0 };
+  const drawInk = () => { ink.style.transform = `translateX(${edge.l}px)`; ink.style.width = `${Math.max(2, edge.r - edge.l)}px`; };
+  const inkL = Motion.spring(x => { edge.l = x; drawInk(); });
+  const inkR = Motion.spring(x => { edge.r = x; drawInk(); });
+  function moveInk() {
+    const el = $('tabs').querySelector('.tab.on');
+    if (!el) return;
+    const l = el.offsetLeft + 10, r = el.offsetLeft + el.offsetWidth - 10;
+    const goingRight = inkL.x !== null && l > inkL.target;
+    // The leading edge is stiff and the trailing edge lags: the line stretches toward the
+    // new tab, then the tail catches up with a small overshoot (squash/stretch + follow-through).
+    // Springs retarget mid-flight, so fast tab switching never queues up animations.
+    Object.assign(inkL, goingRight ? { k: 240, d: 25 } : { k: 720, d: 46 });
+    Object.assign(inkR, goingRight ? { k: 720, d: 46 } : { k: 240, d: 25 });
+    inkL.set(l); inkR.set(r);
+    const t = tabs.find(x => x.id === active);
+    ink.className = `ink ${t ? KINDS[t.kind].cls : ''}`;
+  }
+
   function renderBar() {
-    const bar = $('tabbar');
     const busy = (window.councilBusyCount && window.councilBusyCount()) || 0;
-    bar.innerHTML = `<button class="tab council ${active === 'council' ? 'on' : ''}" data-id="council" role="tab">
-        <span class="tdot council ${busy ? 'pulse' : ''}"></span>Council${busy ? `<span class="badge">${busy}</span>` : ''}</button>` +
+    $('tabs').innerHTML = `<button class="tab council ${active === 'council' ? 'on' : ''}" data-id="council" role="tab">
+        <span class="tdot council"></span>Home${busy ? `<span class="badge" title="${busy} task(s) working">${busy}</span>` : ''}</button>` +
       tabs.map(t => `<button class="tab ${KINDS[t.kind].cls} ${active === t.id ? 'on' : ''} ${t.alive ? '' : 'dead'}" data-id="${t.id}" role="tab" title="${esc(KINDS[t.kind].desc)}">
-        <span class="tdot ${KINDS[t.kind].cls} ${t.unread ? 'pulse' : ''}"></span>${esc(t.title)}
+        <span class="tdot ${KINDS[t.kind].cls} ${t.unread ? 'unread' : ''}" data-dot="${t.id}"></span>${esc(t.title)}
         <span class="x" data-close="${t.id}" title="Close (Ctrl+Shift+W)">×</span></button>`).join('');
-    for (const b of bar.querySelectorAll('.tab')) b.onclick = e => {
-      if (e.target.dataset.close) { close(e.target.dataset.close); e.stopPropagation(); return; }
-      activate(b.dataset.id);
-    };
-    for (const b of bar.querySelectorAll('.tab')) b.onauxclick = e => { if (e.button === 1 && b.dataset.id !== 'council') close(b.dataset.id); };
+    for (const b of $('tabs').querySelectorAll('.tab')) {
+      b.onclick = e => {
+        if (e.target.dataset.close) { close(e.target.dataset.close); e.stopPropagation(); return; }
+        activate(b.dataset.id);
+      };
+      b.onauxclick = e => { if (e.button === 1 && b.dataset.id !== 'council') close(b.dataset.id); };
+    }
+    moveInk();
     renderSideList();
     renderTargets();
   }
 
   function renderSideList() {
     const el = $('termList');
-    if (!tabs.length) { el.innerHTML = '<div class="note">None yet — press + or Ctrl+Shift+T.</div>'; return; }
+    if (!tabs.length) { el.innerHTML = '<div class="note">None open. Press + or Ctrl+Shift+T.</div>'; return; }
     el.innerHTML = tabs.map(t => `<div class="titem ${active === t.id ? 'sel' : ''}" data-id="${t.id}">
-      <span class="tdot ${KINDS[t.kind].cls} ${t.unread ? 'pulse' : ''}"></span><span>${esc(t.title)}</span>
+      <span class="tdot ${KINDS[t.kind].cls} ${t.unread ? 'unread' : ''}"></span><span>${esc(t.title)}</span>
       <span class="tstate">${t.alive ? 'running' : 'exited'}</span></div>`).join('');
     for (const r of el.querySelectorAll('.titem')) r.onclick = () => activate(r.dataset.id);
   }
 
   function activate(id) {
     if (id !== 'council' && !tabs.find(t => t.id === id)) id = 'council';
+    const changed = id !== active;
     active = id;
     $('councilPane').classList.toggle('hidden', id !== 'council');
     $('termPane').classList.toggle('hidden', id === 'council');
     for (const t of tabs) t.el.classList.toggle('hidden', t.id !== id);
+    if (changed) Motion.enter(id === 'council' ? $('councilPane') : $('termPane'));
     const t = tabs.find(x => x.id === id);
     if (t) { t.unread = false; requestAnimationFrame(() => { fitTab(t); t.term.focus(); }); }
     renderBar();
@@ -70,6 +99,7 @@ window.Tabs = (() => {
 
   // ---------- terminals ----------
   async function open(kind) {
+    bump(`open:${kind}`);
     counters[kind] = (counters[kind] || 0) + 1;
     const id = `t${++seq}`;
     const el = document.createElement('div');
@@ -82,14 +112,15 @@ window.Tabs = (() => {
     const fit = new FitAddon.FitAddon();
     term.loadAddon(fit);
     term.open(el);
-    const t = { id, kind, title: `${KINDS[kind].label} ${counters[kind]}`, term, fit, el, alive: false, unread: false };
+    const n = counters[kind];
+    const t = { id, kind, title: n > 1 ? `${KINDS[kind].label} ${n}` : KINDS[kind].label, term, fit, el, alive: false, unread: false };
     tabs.push(t);
     term.onData(d => {
       if (t.alive) api.pty.write(id, d);
       else if (d === '\r') restart(t); // Enter restarts an exited tab
     });
     term.attachCustomKeyEventHandler(e => {
-      if (isShortcut(e)) return false; // our app shortcuts go to the app, not the shell
+      if (isShortcut(e)) return false; // app shortcuts go to the app, not the shell
       if (e.type === 'keydown' && e.ctrlKey && !e.altKey) {
         const k = e.key.toLowerCase();
         // Ctrl+C copies when text is selected (otherwise it still stops the running program)
@@ -110,7 +141,7 @@ window.Tabs = (() => {
     fitTab(t);
     const r = await api.pty.create({ id: t.id, kind: t.kind, cols: t.term.cols, rows: t.term.rows });
     if (!r.ok) {
-      t.term.writeln(`\x1b[38;2;255;120;120m${r.error}\x1b[0m`);
+      t.term.writeln(`\x1b[38;2;229;100;106m${r.error}\x1b[0m`);
       t.term.writeln('\x1b[2mFix that, then press Enter here to try again.\x1b[0m');
       t.alive = false;
     } else {
@@ -120,7 +151,7 @@ window.Tabs = (() => {
   }
 
   function restart(t) {
-    t.term.writeln('\x1b[2m— restarting —\x1b[0m');
+    t.term.writeln('\x1b[2mRestarting…\x1b[0m');
     start(t);
   }
 
@@ -139,42 +170,49 @@ window.Tabs = (() => {
     const t = tabs.find(x => x.id === id);
     if (!t) return;
     t.term.write(data);
-    if (active !== id && !t.unread) { t.unread = true; renderBar(); }
+    if (active !== id && !t.unread) { // secondary action: the tab's dot gets a ring and pings once
+      t.unread = true; renderBar();
+      Motion.enter($('tabs').querySelector(`[data-dot="${id}"]`), 'ping');
+    }
   });
   api.on('pty:exit', ({ id, code }) => {
     const t = tabs.find(x => x.id === id);
     if (!t) return;
     t.alive = false;
-    t.term.writeln(`\r\n\x1b[2m— exited (code ${code}). Press Enter to start it again, or close the tab. —\x1b[0m`);
+    t.term.writeln(`\r\n\x1b[2mExited with code ${code}. Press Enter to start it again, or close the tab.\x1b[0m`);
     if (t.kind === 'local' && code) {
-      t.term.writeln('\r\n\x1b[38;2;167;139;250mNo local model is running yet. To fix it, either:\x1b[0m');
-      t.term.writeln('  • open LM Studio → download a model (e.g. Qwen) → load it, or');
-      t.term.writeln('  • install Ollama, then run:  ollama pull qwen3');
-      t.term.writeln('  You can pick the model name in Settings → "Local model".');
+      t.term.writeln('\r\nNo local model is running yet. Either:');
+      t.term.writeln('  - open LM Studio, download a model such as Qwen, and load it, or');
+      t.term.writeln('  - install Ollama and run:  ollama pull qwen3');
+      t.term.writeln('  The model name can be set in Settings, under "Local model".');
     }
     renderBar();
   });
 
-  new ResizeObserver(() => { const t = tabs.find(x => x.id === active); if (t) fitTab(t); }).observe($('termHosts'));
+  new ResizeObserver(() => { const t = tabs.find(x => x.id === active); if (t) fitTab(t); moveInk(); }).observe($('termHosts'));
 
-  // ---------- new-tab menu ----------
+  // ---------- menus: they grow out of the button that opened them ----------
+  function showMenu(el) { el.classList.remove('hidden'); Motion.enter(el); Motion.stagger(el.querySelectorAll('button'), { step: 14 }); }
   function renderNewMenu() {
     $('newMenu').innerHTML = Object.entries(KINDS).map(([k, v], i) =>
-      `<button data-kind="${k}"><span class="tdot ${v.cls}"></span><b>${v.label}</b><span class="note">${esc(v.desc)}</span><kbd>${i + 1}</kbd></button>`).join('');
+      `<button data-kind="${k}"><span class="tdot ${v.cls}"></span><span>${v.label}</span><span class="note">${esc(v.desc)}</span><kbd>${i + 1}</kbd></button>`).join('');
     for (const b of $('newMenu').querySelectorAll('button')) b.onclick = () => { hideMenus(); open(b.dataset.kind); };
   }
-  function toggleNewMenu() { renderNewMenu(); $('newMenu').classList.toggle('hidden'); }
+  function toggleNewMenu() {
+    if (!$('newMenu').classList.contains('hidden')) return hideMenus();
+    renderNewMenu(); showMenu($('newMenu'));
+  }
   function hideMenus() { $('newMenu').classList.add('hidden'); $('handoffMenu').classList.add('hidden'); }
   $('newTabBtn').onclick = e => { e.stopPropagation(); toggleNewMenu(); };
   document.addEventListener('click', e => { if (!e.target.closest('.menu')) hideMenus(); });
 
-  // ---------- broadcast ("send to many") ----------
+  // ---------- send to many ----------
   const unticked = new Set();
   function renderTargets() {
     const live = tabs.filter(t => t.alive);
     $('bcTargets').innerHTML = live.length ? live.map(t => `<label class="chip ${KINDS[t.kind].cls}">
       <input type="checkbox" data-id="${t.id}" ${unticked.has(t.id) ? '' : 'checked'}>${esc(t.title)}</label>`).join('')
-      : '<span class="note">no running terminals</span>';
+      : '<span class="note">No running terminals</span>';
     for (const c of $('bcTargets').querySelectorAll('input')) c.onchange = () => { c.checked ? unticked.delete(c.dataset.id) : unticked.add(c.dataset.id); };
   }
   function broadcast() {
@@ -183,7 +221,8 @@ window.Tabs = (() => {
     const targets = tabs.filter(t => t.alive && !unticked.has(t.id));
     for (const t of targets) api.pty.write(t.id, text.replace(/\n/g, '\r') + '\r');
     $('bcInput').value = '';
-    flash(`Sent to ${targets.length} agent${targets.length === 1 ? '' : 's'}`);
+    bump('broadcast');
+    flash(`Sent to ${targets.map(t => t.title).join(', ') || 'nobody'}`);
   }
   $('bcSend').onclick = broadcast;
   $('bcInput').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); broadcast(); } };
@@ -195,48 +234,73 @@ window.Tabs = (() => {
     const sel = src && src.term.getSelection();
     if (!sel) return flash('Select some text in this terminal first');
     const others = tabs.filter(t => t.alive && t.id !== active);
-    if (!others.length) return flash('Open another agent tab to hand off to');
+    if (!others.length) return flash('Open another terminal to hand off to');
     $('handoffMenu').innerHTML = others.map(t => `<button data-id="${t.id}"><span class="tdot ${KINDS[t.kind].cls}"></span>${esc(t.title)}</button>`).join('');
     for (const b of $('handoffMenu').querySelectorAll('button')) b.onclick = () => {
       hideMenus();
       api.pty.write(b.dataset.id, sel.replace(/\r?\n/g, ' ').trim());
       activate(b.dataset.id);
-      flash('Pasted — press Enter in that tab to send it');
+      flash('Pasted. Press Enter in this tab to send it.');
     };
-    $('handoffMenu').classList.remove('hidden');
+    showMenu($('handoffMenu'));
   };
 
-  function flash(msg) {
+  function flash(msg, good) {
     let f = document.querySelector('.flash');
     if (!f) { f = document.createElement('div'); f.className = 'flash'; document.body.appendChild(f); }
-    f.textContent = msg; f.classList.add('show');
-    clearTimeout(flash.t); flash.t = setTimeout(() => f.classList.remove('show'), 2200);
+    f.textContent = msg; f.classList.toggle('good', !!good); f.classList.add('show');
+    clearTimeout(flash.t); flash.t = setTimeout(() => f.classList.remove('show'), good ? 3200 : 2200);
   }
 
-  // ---------- command palette ----------
-  let pItems = [], pIndex = 0;
+  // ---------- commands (palette + Start list) ----------
+  const newTask = () => { activate('council'); $('newBtn').click(); };
+  function baseCommands() {
+    return [
+      { key: 'task', group: 'Council', label: 'New council task', hint: 'Opus and GPT plan it, one builds it, the other reviews', run: newTask, dot: 'council', kbd: 'Ctrl Shift N' },
+      ...Object.entries(KINDS).map(([k, v]) => ({ key: `open:${k}`, group: 'New terminal', label: `Open ${v.label}`, hint: v.desc, run: () => open(k), dot: v.cls })),
+      { key: 'pick', group: 'Council', label: 'Choose project folder', run: () => $('pickBtn').click() },
+      { key: 'settings', group: 'Council', label: 'Settings', run: () => { activate('council'); $('settingsBtn').click(); } },
+    ];
+  }
   function commands() {
     const list = [
-      ...Object.entries(KINDS).map(([k, v]) => ({ group: 'New tab', label: `New ${v.label} terminal`, hint: v.desc, run: () => open(k), dot: v.cls })),
-      { group: 'Council', label: 'New council task', hint: 'Opus + GPT debate, vote, build', run: () => { activate('council'); $('newBtn').click(); }, dot: 'council' },
-      { group: 'Council', label: 'Choose project folder…', run: () => $('pickBtn').click() },
-      { group: 'Council', label: 'Settings', run: () => { activate('council'); $('settingsBtn').click(); } },
-      { group: 'Go to', label: 'Council', run: () => activate('council'), dot: 'council' },
+      ...baseCommands(),
+      { group: 'Go to', label: 'Home', run: () => activate('council'), dot: 'council' },
       ...tabs.map(t => ({ group: 'Go to', label: t.title, hint: t.alive ? 'running' : 'exited', run: () => activate(t.id), dot: KINDS[t.kind].cls })),
       ...(window.councilTasks ? window.councilTasks() : []).map(t => ({ group: 'Tasks', label: t.title, hint: t.status, run: () => { activate('council'); window.councilSelect(t.id); }, dot: 'council' })),
     ];
     if (active !== 'council') list.push({ group: 'This tab', label: 'Close this tab', run: () => close(active) });
     return list;
   }
-  function score(q, s) { // simple fuzzy match: all letters in order
+
+  // Home screen Start list. Hick's law: only the four you use most, the rest is one keystroke away.
+  // The order is decided when the app opens, so rows don't jump around while you work.
+  function renderStart() {
+    const cmds = byUse(baseCommands().filter(c => c.key !== 'pick' && c.key !== 'settings'));
+    const shown = cmds.slice(0, 4);
+    $('startList').innerHTML = shown.map((c, i) => `<button class="act" data-i="${i}">
+        <span class="tdot ${c.dot || 'none'}"></span><span>${esc(c.label)}<span class="note">${esc(c.hint || '')}</span></span>${c.kbd ? `<kbd>${c.kbd}</kbd>` : '<span></span>'}</button>`).join('') +
+      `<div class="more">${cmds.length - shown.length} more in the command palette, <kbd>Ctrl Shift P</kbd></div>`;
+    for (const b of $('startList').querySelectorAll('.act')) b.onclick = () => { const c = shown[+b.dataset.i]; bump(c.key); c.run(); };
+  }
+
+  // ---------- command palette ----------
+  let pItems = [], pIndex = 0;
+  function score(q, s) { // fuzzy match: all letters in order, bonus for runs
     if (!q) return 1;
     s = s.toLowerCase(); let i = 0, sc = 0;
     for (const ch of q.toLowerCase()) { const j = s.indexOf(ch, i); if (j < 0) return 0; sc += j === i ? 2 : 1; i = j + 1; }
     return sc;
   }
-  function renderPalette() {
+  function renderPalette(animate) {
     const q = $('paletteInput').value.trim();
-    pItems = commands().map(c => ({ ...c, s: score(q, `${c.group} ${c.label}`) })).filter(c => c.s > 0)
+    let list = commands();
+    if (!q) { // frequent first
+      const freq = byUse(list.filter(c => c.key && uses[c.key])).slice(0, 4).map(c => ({ ...c, group: 'Frequent' }));
+      list = [...freq, ...list.filter(c => !freq.find(f => f.key === c.key))];
+    }
+    pItems = list.map(c => ({ ...c, s: score(q, `${c.group} ${c.label}`) })).filter(c => c.s > 0)
+      .map(c => ({ ...c, s: c.s + (q ? Math.min(2, (uses[c.key] || 0) / 5) : 0) })) // frequent ones rank a bit higher
       .sort((a, b) => q ? b.s - a.s : 0);
     pIndex = Math.min(pIndex, Math.max(0, pItems.length - 1));
     let lastGroup = '';
@@ -244,15 +308,23 @@ window.Tabs = (() => {
       const head = c.group !== lastGroup && !q ? `<div class="pgroup">${esc(c.group)}</div>` : '';
       lastGroup = c.group;
       return `${head}<div class="pitem ${i === pIndex ? 'on' : ''}" data-i="${i}">
-        ${c.dot ? `<span class="tdot ${c.dot}"></span>` : '<span class="tdot none"></span>'}
-        <span>${esc(c.label)}</span><span class="note">${esc(c.hint || '')}</span></div>`;
+        <span class="tdot ${c.dot || 'none'}"></span><span>${esc(c.label)}</span><span class="note">${esc(c.hint || '')}</span></div>`;
     }).join('') || '<div class="note pad">No matches</div>';
-    for (const r of $('paletteList').querySelectorAll('.pitem')) r.onclick = () => runItem(+r.dataset.i);
+    for (const r of $('paletteList').querySelectorAll('.pitem')) {
+      r.onclick = () => runItem(+r.dataset.i);
+      r.onmousemove = () => { if (pIndex !== +r.dataset.i) { pIndex = +r.dataset.i; for (const x of $('paletteList').querySelectorAll('.pitem')) x.classList.toggle('on', x === r); } };
+    }
+    if (animate) Motion.stagger($('paletteList').children, { step: 12, max: 8 });
     const on = $('paletteList').querySelector('.pitem.on'); if (on) on.scrollIntoView({ block: 'nearest' });
   }
-  function openPalette() { $('palette').classList.remove('hidden'); $('paletteInput').value = ''; pIndex = 0; renderPalette(); $('paletteInput').focus(); }
+  function openPalette() {
+    hideMenus();
+    $('palette').classList.remove('hidden');
+    Motion.enter($('palette')); Motion.enter($('paletteBox'));
+    $('paletteInput').value = ''; pIndex = 0; renderPalette(true); $('paletteInput').focus();
+  }
   function closePalette() { $('palette').classList.add('hidden'); const t = tabs.find(x => x.id === active); if (t) t.term.focus(); }
-  function runItem(i) { const c = pItems[i]; closePalette(); if (c) c.run(); }
+  function runItem(i) { const c = pItems[i]; closePalette(); if (c) { if (c.key) bump(c.key); c.run(); } }
   $('paletteInput').oninput = () => { pIndex = 0; renderPalette(); };
   $('paletteInput').onkeydown = e => {
     if (e.key === 'ArrowDown') { pIndex = Math.min(pItems.length - 1, pIndex + 1); renderPalette(); e.preventDefault(); }
@@ -270,7 +342,7 @@ window.Tabs = (() => {
     if (e.type !== 'keydown' || !e.ctrlKey || e.altKey) return false;
     const k = e.key.toLowerCase();
     if (k === 'tab' || /^[1-9]$/.test(k)) return true;
-    if (e.shiftKey) return k === 't' || k === 'w' || k === 'p' || k === 'k';
+    if (e.shiftKey) return k === 't' || k === 'w' || k === 'p' || k === 'k' || k === 'n';
     return active === 'council' && (k === 't' || k === 'k' || k === 'p');
   }
   window.addEventListener('keydown', e => {
@@ -282,6 +354,7 @@ window.Tabs = (() => {
     const k = e.key.toLowerCase();
     if (k === 'k' || k === 'p') openPalette();
     else if (k === 't') toggleNewMenu();
+    else if (k === 'n') { bump('task'); newTask(); }
     else if (k === 'w') { if (active !== 'council') close(active); }
     else if (k === 'tab') {
       const ids = ['council', ...tabs.map(t => t.id)];
@@ -294,15 +367,14 @@ window.Tabs = (() => {
     e.preventDefault();
   }, true);
 
-  // Buttons on the welcome screen
-  for (const b of document.querySelectorAll('[data-cmd]')) b.onclick = () => {
-    const c = b.dataset.cmd;
-    if (c === 'task') $('newBtn').click(); else open(c.split(':')[1]);
-  };
+  // Lists stretch a little at their ends and spring back
+  for (const el of [$('thread'), $('paletteList'), $('termList'), document.querySelector('.box.grow'), $('councilPane')]) Motion.rubberBand(el);
 
   renderBar();
+  document.fonts.ready.then(() => { inkL.x = null; inkR.x = null; moveInk(); }); // place it once text has its real width
+  renderStart();
   // text(id): the terminal's scrollback as plain text (used by self-tests)
   const text = id => { const b = tabs.find(t => t.id === id)?.term.buffer.active; if (!b) return '';
     let s = ''; for (let i = 0; i < b.length; i++) s += b.getLine(i).translateToString(true) + '\n'; return s; };
-  return { open, activate, close, text, refresh: renderBar, get active() { return active; } };
+  return { open, activate, close, text, flash, refresh: renderBar, get active() { return active; } };
 })();

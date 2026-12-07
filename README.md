@@ -27,7 +27,8 @@ They are real terminals (xterm.js + node-pty, the same engine VS Code uses) and 
 
 - **Send to**: type a message once at the bottom and send it to every ticked agent, e.g. ask Claude, GPT and Qwen the same question.
 - **Hand off selection**: select text in one tab (say, GPT's answer) and paste it into another (say, Claude) for a second opinion.
-- **Command palette**: `Ctrl+Shift+P` finds every command, tab and task.
+- **Command palette**: `Ctrl+Shift+P` finds every command, tab and task. The ones you use most come first.
+- **New council task**: `Ctrl+Shift+N`, then `Ctrl+Enter` to start it.
 - **Shortcuts**: `Ctrl+Tab` switches tabs, `Ctrl+1…9` jumps to a tab, and `Ctrl+Shift+W` closes one. Inside a terminal, `Ctrl+C` copies when text is selected and `Ctrl+V` pastes. On the Council tab, `Ctrl+T` and `Ctrl+K` work too. Inside terminals those keys belong to the shell.
 
 ## Install

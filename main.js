@@ -65,6 +65,10 @@ function createWindow() {
 
   // Self-test: COUNCIL_SMOKE=<png path> renders the window, saves a screenshot, quits.
   if (process.env.COUNCIL_SMOKE) {
+    // Animations only run in a shown window, so show it, but far off-screen and without focus,
+    // so a self-test never covers (or catches clicks meant for) whatever the user is doing.
+    win.setPosition(-30000, -30000);
+    win.showInactive();
     win.webContents.once('did-finish-load', () => setTimeout(async () => {
       const fs = require('fs');
       if (process.env.COUNCIL_SMOKE_JS) { // optional: drive the UI first (open tabs etc.)
