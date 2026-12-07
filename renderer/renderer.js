@@ -223,6 +223,9 @@ const FIELDS = [
   ['autoResume', 'Continue paused tasks when Council opens', 'true / false'],
   ['startWithWindows', 'Start Council (hidden) with Windows', 'true / false'],
   ['maxCallsPerTask', 'Most AI calls per task', '25'],
+  ['gptEffortThink', 'GPT thinking level for plans, votes and reviews', 'low, medium, high or xhigh (blank = Codex default)'],
+  ['gptEffortBuild', 'GPT thinking level when it builds', 'low, medium, high or xhigh (blank = Codex default)'],
+  ['smallTaskBuilder', 'Who builds small tasks', 'balance, sonnet or gpt'],
   ['localModel', 'Model for the Local model tab', 'e.g. qwen3, blank = default'],
   ['localCmd', 'Custom command for the Local model tab', 'blank = lms chat or ollama run'],
 ];
@@ -240,6 +243,8 @@ async function saveSettings() {
     if (BOOLS.includes(el.dataset.k)) v = !/^(false|no|0|off)$/i.test(v);
     if (el.dataset.k === 'maxCallsPerTask') v = Math.max(3, parseInt(v, 10) || 25);
     if (el.dataset.k === 'peer') v = /sonnet/i.test(v) ? 'sonnet' : 'gpt';
+    if (el.dataset.k === 'smallTaskBuilder') v = /^s/i.test(v) ? 'sonnet' : /^g/i.test(v) ? 'gpt' : 'balance';
+    if (/^gptEffort/.test(el.dataset.k)) v = (v.toLowerCase().match(/minimal|low|medium|xhigh|high/) || [''])[0];
     s[el.dataset.k] = v;
   }
   state.settings = await api.saveSettings(s);

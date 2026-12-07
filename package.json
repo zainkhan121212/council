@@ -1,7 +1,7 @@
 {
   "name": "council",
   "productName": "Council",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Multi-agent council for Windows: Claude and GPT debate, agree, vote, then the right agent builds.",
   "author": "Council",
   "main": "main.js",

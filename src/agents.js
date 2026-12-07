@@ -133,6 +133,12 @@ const READ_TOOLS = ['Read', 'Glob', 'Grep'];
 const GIT_DENY = ['Bash(git push:*)', 'Bash(git reset --hard:*)', 'Bash(git checkout:*)', 'Bash(git switch:*)',
   'Bash(git merge:*)', 'Bash(git rebase:*)', 'Bash(git branch -D:*)', 'Bash(git worktree:*)'];
 
+const EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh'];
+function effortFor(mode, settings) {
+  const v = String((mode === 'build' ? settings.gptEffortBuild : settings.gptEffortThink) || '').trim().toLowerCase();
+  return EFFORTS.includes(v) ? v : '';
+}
+
 function buildInvocation(who, mode, settings) {
   if (who === 'gpt') {
     const spec = resolveCodex(settings);
@@ -142,6 +148,10 @@ function buildInvocation(who, mode, settings) {
     // Codex has a real OS sandbox: read-only for thinking, write-only-inside-the-folder for building.
     args.push('--sandbox', mode === 'build' ? 'workspace-write' : 'read-only');
     if (mode === 'build' && settings.builderNetwork) args.push('-c', 'sandbox_workspace_write.network_access=true');
+    // How hard GPT thinks. Planning, critiques, votes and reviews rarely need the top level,
+    // and "xhigh" burns through the Codex usage limit fast. Blank = the user's Codex default.
+    const effort = effortFor(mode, settings);
+    if (effort) args.push('-c', `model_reasoning_effort="${effort}"`);
     args.push('-'); // read the prompt from stdin
     return { ...spec, args: [...spec.pre, ...args] };
   }
@@ -350,4 +360,4 @@ function terminalSpec(kind, settings) {
   return { file: pwshExe(), args: ['-NoLogo'] };
 }
 
-module.exports = { runAgent, probe, killTree, ClaudeStream, containment, terminalSpec };
+module.exports = { runAgent, probe, killTree, ClaudeStream, containment, terminalSpec, buildInvocation };

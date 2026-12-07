@@ -20,6 +20,9 @@ const DEFAULT_SETTINGS = {
   startWithWindows: false, // launch Council (hidden in the tray) when Windows starts
   localModel: "",         // model for the Local terminal tab (e.g. qwen3)
   localCmd: "",           // custom command for the Local tab (blank = auto)
+  gptEffortThink: "medium", // GPT thinking level for plans, critiques, votes, reviews ("" = Codex default)
+  gptEffortBuild: "high",   // GPT thinking level when it builds or fixes a clash
+  smallTaskBuilder: "balance", // who builds small tasks: balance (Sonnet, or GPT when Sonnet is busy), sonnet, gpt
 };
 
 class Store {

@@ -166,10 +166,58 @@ window.Tabs = (() => {
     else renderBar();
   }
 
+  // ---------- first-run questions: a plain helper bar with the right buttons ----------
+  // Claude and Codex ask a few one-time questions the first time they run in a folder.
+  // Claude's "trust this folder" screen has "No, exit" highlighted, so a quick Enter closes it;
+  // these buttons press the right keys instead.
+  const UP = '\x1b[A', DOWN = '\x1b[B', ESC = '\x1b';
+  const SETUP = [
+    { match: s => /Yes, I trust this folder/.test(s) && /No, exit/.test(s),
+      text: 'Claude is asking whether to trust this folder. Its highlighted answer is “No, exit”, so pressing Enter would close it.',
+      buttons: [['Trust this folder', s => [/❯\s*No, exit/.test(s) ? DOWN : '', '\r'], 'primary'], ['Exit', s => [/❯\s*Yes, I trust/.test(s) ? UP : '', '\r']]] },
+    { match: s => /Trust this folder\?/.test(s) && /Trust and continue/.test(s),
+      text: 'GPT (Codex) is asking whether to trust this folder.',
+      buttons: [['Trust and continue', s => [/›\s*1\./.test(s) ? '' : UP, '\r'], 'primary'], ['Go back', () => [ESC]]] },
+    { match: s => /Choose the text style/.test(s),
+      text: 'Claude’s one-time setup: choose a colour theme with the arrow keys.',
+      buttons: [['Use the highlighted theme', () => ['\r'], 'primary']] },
+    { match: s => /Security notes/i.test(s) && /Press Enter/i.test(s),
+      text: 'Claude’s one-time setup: safety notes. Read them, then continue.',
+      buttons: [['Continue', () => ['\r'], 'primary']] },
+  ];
+  function screenTail(t, n = 40) {
+    const b = t.term.buffer.active; let s = '';
+    for (let i = Math.max(0, b.length - n); i < b.length; i++) s += b.getLine(i).translateToString(true) + '\n';
+    return s;
+  }
+  function checkSetup(t) {
+    const s = t.alive ? screenTail(t) : '';
+    const hit = SETUP.find(x => x.match(s));
+    if (!hit) { if (t.bar) { t.bar.remove(); t.bar = null; t.barFor = null; } return; }
+    if (t.barFor === hit) return;
+    if (t.bar) t.bar.remove();
+    t.barFor = hit;
+    t.bar = document.createElement('div');
+    t.bar.className = 'setupbar';
+    t.bar.innerHTML = `<span>${esc(hit.text)}</span>`;
+    for (const [label, keys, cls] of hit.buttons) {
+      const b = document.createElement('button');
+      b.textContent = label; if (cls) b.className = cls;
+      b.onclick = async () => {
+        for (const k of keys(screenTail(t))) if (k) { api.pty.write(t.id, k); await new Promise(r => setTimeout(r, 150)); }
+        t.term.focus();
+      };
+      t.bar.appendChild(b);
+    }
+    t.el.appendChild(t.bar);
+    Motion.enter(t.bar);
+  }
+
   api.on('pty:data', ({ id, data }) => {
     const t = tabs.find(x => x.id === id);
     if (!t) return;
     t.term.write(data);
+    clearTimeout(t.setupT); t.setupT = setTimeout(() => checkSetup(t), 250);
     if (active !== id && !t.unread) { // secondary action: the tab's dot gets a ring and pings once
       t.unread = true; renderBar();
       Motion.enter($('tabs').querySelector(`[data-dot="${id}"]`), 'ping');
@@ -179,6 +227,7 @@ window.Tabs = (() => {
     const t = tabs.find(x => x.id === id);
     if (!t) return;
     t.alive = false;
+    checkSetup(t);
     t.term.writeln(`\r\n\x1b[2mExited with code ${code}. Press Enter to start it again, or close the tab.\x1b[0m`);
     if (t.kind === 'local' && code) {
       t.term.writeln('\r\nNo local model is running yet. Either:');
@@ -238,7 +287,10 @@ window.Tabs = (() => {
     $('handoffMenu').innerHTML = others.map(t => `<button data-id="${t.id}"><span class="tdot ${KINDS[t.kind].cls}"></span>${esc(t.title)}</button>`).join('');
     for (const b of $('handoffMenu').querySelectorAll('button')) b.onclick = () => {
       hideMenus();
-      api.pty.write(b.dataset.id, sel.replace(/\r?\n/g, ' ').trim());
+      // Say where the text came from and when, so the receiving agent checks the files
+      // itself instead of trusting a message that may already be out of date.
+      const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      api.pty.write(b.dataset.id, `[From ${src.title} at ${time}; files may have changed since, so check the current code] ${sel.replace(/\r?\n/g, ' ').trim()}`);
       activate(b.dataset.id);
       flash('Pasted. Press Enter in this tab to send it.');
     };
@@ -376,5 +428,6 @@ window.Tabs = (() => {
   // text(id): the terminal's scrollback as plain text (used by self-tests)
   const text = id => { const b = tabs.find(t => t.id === id)?.term.buffer.active; if (!b) return '';
     let s = ''; for (let i = 0; i < b.length; i++) s += b.getLine(i).translateToString(true) + '\n'; return s; };
-  return { open, activate, close, text, flash, refresh: renderBar, get active() { return active; } };
+  const term = id => tabs.find(t => t.id === id)?.term; // for self-tests
+  return { open, activate, close, text, term, flash, refresh: renderBar, get active() { return active; } };
 })();

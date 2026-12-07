@@ -264,3 +264,10 @@ code, .mono { font-family: var(--mono); font-size: 12px; }
   transition: opacity var(--t-mid) var(--out), transform var(--t-slow) var(--out); }
 .flash.show { opacity: 1; transform: translate(-50%, 0); }
 .flash.good { border-color: rgba(63,191,136,.45); }
+
+/* helper bar for an agent's first-run questions (trust this folder, theme) */
+.setupbar { position: absolute; left: 14px; right: 14px; bottom: 10px; z-index: 3; display: flex; align-items: center; gap: 8px;
+  padding: 8px 8px 8px 12px; background: #16171c; border: 1px solid var(--line2); border-radius: var(--r);
+  box-shadow: 0 10px 30px -10px rgba(0,0,0,.8); font-size: 12.5px; }
+.setupbar span { flex: 1; color: var(--text); }
+.setupbar button { flex: none; }

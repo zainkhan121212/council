@@ -61,7 +61,7 @@ AGREED PLAN:
 ${plan}
 
 Rules:
-- "small" = a quick, low-risk change (a few files, simple logic). Small tasks go to Claude Sonnet.
+- "small" = a quick, low-risk change (a few files, simple logic). Small tasks go to Claude Sonnet, or to GPT when Sonnet is busy.
 - "heavy" = substantial, multi-file or tricky work. Heavy tasks go to whichever agent is better suited: "opus" (Claude Opus) or "gpt" (GPT via Codex). Be honest, not loyal.
 
 Reply with ONLY one line of JSON, nothing else:
@@ -70,6 +70,8 @@ Reply with ONLY one line of JSON, nothing else:
   build: (req, plan, resumed) => `You are the BUILDER for a two-AI engineering council. Implement the agreed plan below in this working directory (a dedicated git worktree). Write real, working code. Do not ask questions; make sensible choices and note them. Do not run git commands - the council commits for you.
 Your commands run in a sandbox that can only write inside this folder. If you need scratch space, use a tmp/ folder here. For Python packages, create a virtual env here (python -m venv .venv).
 ${resumed ? '\nNOTE: an earlier attempt was interrupted, so this folder may already contain partial work. Check what exists first, then finish the plan.\n' : ''}
+The plan was agreed a little while ago, and other council tasks may have been merged since then. Before you edit anything, read the current version of every file you will touch. Keep what others added, and adapt the plan to the code as it is now. If the code no longer matches what the plan assumed, say so in your summary.
+
 USER REQUEST:
 ${req}
 
@@ -78,7 +80,7 @@ ${plan}
 
 When done, reply with a short summary of what you changed and anything the user must do.`,
 
-  review: (req, plan, diff) => `You are the REVIEWER on a two-AI engineering council. Another AI implemented the plan below. Review the diff for bugs, missing pieces, and mismatches with the plan. The working directory contains the finished code, so you can open the files. Be concrete and brief (under 300 words). DO NOT modify files.
+  review: (req, plan, diff) => `You are the REVIEWER on a two-AI engineering council. Another AI implemented the plan below. Review the diff for bugs, missing pieces, and mismatches with the plan. The working directory contains the finished code, so you can open the files. Judge the code as it is in this folder now, not as the plan or your memory describe it, and open the files rather than relying on the diff alone. Be concrete and brief (under 300 words). DO NOT modify files.
 
 USER REQUEST:
 ${req}
@@ -274,7 +276,7 @@ class Council extends EventEmitter {
     const lead = parseVote(lv) || { size: 'heavy', pick: 'opus', reason: '(could not parse vote; defaulted)' };
     const other = parseVote(pv) || { size: lead.size, pick: lead.pick, reason: '(could not parse vote; followed lead)' };
     let executor, why;
-    if (lead.size === 'small' && other.size === 'small') { executor = 'sonnet'; why = 'Both rated it small, so Sonnet builds it.'; }
+    if (lead.size === 'small' && other.size === 'small') ({ executor, why } = this.smallBuilder(t, peer));
     else if (lead.pick === other.pick) { executor = lead.pick; why = `Heavy task; both voted for ${NAMES[executor]}.`; }
     else { executor = lead.pick; why = `Heavy task; votes split, so the lead's pick (${NAMES[executor]}) wins.`; }
     if (executor === 'gpt' && peer !== 'gpt') { executor = 'opus'; why += ' (Codex unavailable, so Opus builds.)'; }
@@ -283,6 +285,23 @@ class Council extends EventEmitter {
     this.update(t, { votes, executor });
     if (this.settings.approveBeforeBuild) return this.update(t, { status: 'awaiting-build' });
     await this.build(t);
+  }
+
+  // Who builds a task that both voters rated small.
+  //  sonnet:  always Claude Sonnet (the original rule)
+  //  gpt:     always GPT (only if Codex is the peer)
+  //  balance: Sonnet, unless Sonnet is already building more tasks than GPT right now;
+  //           then GPT takes it, so parallel tasks are built side by side, not queued.
+  smallBuilder(t, peer) {
+    const mode = this.settings.smallTaskBuilder || 'balance';
+    const gptOk = peer === 'gpt';
+    if (mode === 'gpt' && gptOk) return { executor: 'gpt', why: 'Both rated it small; small tasks are set to be built by GPT.' };
+    if (mode === 'balance' && gptOk) {
+      const busy = who => this.store.data.tasks.filter(x => x.id !== t.id && x.executor === who && ['building', 'resolving'].includes(x.status)).length;
+      const s = busy('sonnet'), gp = busy('gpt');
+      if (s > gp) return { executor: 'gpt', why: `Both rated it small. Sonnet is already building ${s} other task${s > 1 ? 's' : ''}, so GPT builds this one in parallel.` };
+    }
+    return { executor: 'sonnet', why: 'Both rated it small, so Sonnet builds it.' };
   }
 
   // ---- Stage 3: build in an isolated worktree ----
