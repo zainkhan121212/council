@@ -1,14 +1,58 @@
 {
   "name": "council",
-  "version": "0.1.0",
+  "productName": "Council",
+  "version": "0.2.0",
   "description": "Multi-agent council for Windows: Claude and GPT debate, agree, vote, then the right agent builds.",
+  "author": "Council",
   "main": "main.js",
   "private": true,
   "scripts": {
-    "start": "electron ."
+    "start": "electron .",
+    "icon": "node scripts/make-icon.js",
+    "dist": "electron-builder --win nsis --x64"
   },
   "license": "MIT",
   "devDependencies": {
-    "electron": "^45.6.1"
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.council.desktop",
+    "productName": "Council",
+    "files": [
+      "main.js",
+      "preload.js",
+      "package.json",
+      "src/**",
+      "renderer/**",
+      "assets/**"
+    ],
+    "asarUnpack": [
+      "src/guard.js"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "icon": "assets/icon.png",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Council",
+      "runAfterFinish": true,
+      "artifactName": "Council-Setup-${version}.exe"
+    }
   }
 }

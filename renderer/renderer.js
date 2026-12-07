@@ -16,9 +16,10 @@ const KIND = {
 const STATUS = {
   new: 'New', debating: 'Debating…', deadlock: 'Needs your call', routing: 'Voting…',
   'awaiting-build': 'Ready to build', building: 'Building…', reviewing: 'Reviewing…',
-  'awaiting-merge': 'Ready to merge', merged: 'Merged', rejected: 'Rejected', failed: 'Failed', cancelled: 'Cancelled',
+  'awaiting-merge': 'Ready to merge', merged: 'Merged', rejected: 'Rejected', failed: 'Failed', cancelled: 'Stopped',
+  interrupted: 'Paused (app was closed)', clash: 'Merge clash', resolving: 'Fixing clash…',
 };
-const BUSY = ['debating', 'routing', 'building', 'reviewing'];
+const BUSY = ['debating', 'routing', 'building', 'reviewing', 'resolving'];
 
 let state = { settings: {}, project: '', tasks: [] };
 let selected = null;
@@ -49,7 +50,19 @@ async function refreshAgents() {
   $('agents').innerHTML =
     row('Claude (Opus / Sonnet)', p.claude, 'not found — set path in Settings') +
     row('GPT (Codex CLI)', p.codex, 'not installed — npm i -g @openai/codex') +
-    (p.codex.ok ? '' : '<div class="note">Until Codex is installed, Sonnet stands in as the peer.</div>');
+    (p.codex.ok ? '' : '<div class="note">Until Codex is installed, Sonnet stands in as the peer.</div>') +
+    lockRow(p.containment);
+}
+
+function lockRow(c) {
+  if (!c) return '';
+  const claude = {
+    sandbox: ['ok', 'Claude builders: locked to their task folder (Windows sandbox)'],
+    guard: ['warn', 'Claude builders: guard only — install Codex for the full sandbox lock'],
+    'no-commands': ['ok', 'Claude builders: can edit files only (commands turned off)'],
+  }[c.claude] || ['warn', 'Claude builders: unknown'];
+  return `<div class="agent lock"><span class="dot ${claude[0]}"></span><span class="note">${claude[1]}</span></div>
+    <div class="agent lock"><span class="dot ok"></span><span class="note">GPT builders: locked to their task folder (Windows sandbox)</span></div>`;
 }
 
 function renderList() {
@@ -115,11 +128,17 @@ function renderDetail(resetLog) {
     sel.onchange = () => api.setExecutor(t.id, sel.value);
     a.append(sel, btn('Approve & build', () => api.approveBuild(t.id), 'primary'));
   }
+  if (t.status === 'interrupted') a.append(btn('Resume', () => api.resume(t.id), 'primary'));
+  if (t.status === 'clash') {
+    a.append(btn('Let AI fix the clash', () => api.fixClash(t.id), 'primary'));
+    if (t.wt) a.append(btn('Open task folder', () => api.openPath(t.wt.dir)));
+    a.append(btn('Reject', () => confirm('Throw away this task’s work?') && api.reject(t.id), 'danger'));
+  }
   if (t.status === 'awaiting-merge') {
-    if (t.wt) a.append(btn('Open worktree', () => api.openPath(t.wt.dir)));
+    if (t.wt) a.append(btn('Open task folder', () => api.openPath(t.wt.dir)));
     a.append(btn('Rework', () => api.rework(t.id, prompt('Optional note for the builder:') || '')));
     a.append(btn('Merge', () => api.merge(t.id), 'primary'));
-    a.append(btn('Reject', () => api.reject(t.id), 'danger'));
+    a.append(btn('Reject', () => confirm('Throw away this task’s work?') && api.reject(t.id), 'danger'));
   }
   if (['failed', 'cancelled'].includes(t.status)) a.append(btn('Retry', () => api.retry(t.id), 'primary'));
   if (!BUSY.includes(t.status)) a.append(btn('Delete', () => confirm('Delete this task (and its unmerged branch)?') && api.remove(t.id), 'ghost'));
@@ -148,10 +167,14 @@ const FIELDS = [
   ['maxRounds', 'Max debate rounds', '3'],
   ['approveBeforeBuild', 'Ask me before building', 'true / false'],
   ['builderCommands', 'Builders can run commands (npm, tests)', 'true / false'],
-  ['builderNetwork', 'GPT builder can use the internet', 'true / false'],
+  ['builderNetwork', 'Builders can use the internet (npm install)', 'true / false'],
+  ['claudeSandbox', 'Lock Claude builders in the Windows sandbox', 'true / false'],
+  ['keepInTray', 'Keep running in the tray when I close the window', 'true / false'],
+  ['autoResume', 'Continue paused tasks when Council opens', 'true / false'],
+  ['startWithWindows', 'Start Council (hidden) when Windows starts', 'true / false'],
   ['maxCallsPerTask', 'Max AI calls per task (usage safety)', '25'],
 ];
-const BOOLS = ['approveBeforeBuild', 'builderCommands', 'builderNetwork'];
+const BOOLS = ['approveBeforeBuild', 'builderCommands', 'builderNetwork', 'claudeSandbox', 'keepInTray', 'autoResume', 'startWithWindows'];
 function openSettings() {
   $('settingsForm').innerHTML = FIELDS.map(([k, label, ph]) => `
     <label>${label}<input data-k="${k}" value="${esc(state.settings[k])}" placeholder="${esc(ph)}"></label>`).join('');

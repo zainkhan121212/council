@@ -2,12 +2,19 @@
 // Flow: propose -> critique -> revise ... until AGREE (or you break the tie)
 //       -> both vote on size + who should build -> build in its own worktree
 //       -> the other AI reviews the diff -> you merge or reject.
+// If a merge would clash with work merged earlier, the builder combines both
+// versions on the task's own branch, it is reviewed again, then you merge.
 const { EventEmitter } = require('events');
-const { runAgent, killTree } = require('./agents');
+const { runAgent, killTree, probe } = require('./agents');
 const g = require('./git');
 
 const NAMES = { opus: 'Claude Opus (lead)', sonnet: 'Claude Sonnet', gpt: 'GPT (Codex)' };
 const MAX_LOG = 200000;
+// Statuses where AI work is running. If the app closes during one, the task resumes from it.
+const BUSY = ['debating', 'routing', 'building', 'reviewing', 'resolving'];
+const STEP_LABEL = {
+  debating: 'the debate', routing: 'the vote', building: 'the build', reviewing: 'the review', resolving: 'fixing the merge clash',
+};
 
 const P = {
   propose: (req) => `You are the LEAD of a two-AI engineering council. You are Claude Opus; your peer is another AI who will critique your proposal. You make final decisions, but you value good critique.
@@ -60,8 +67,9 @@ Rules:
 Reply with ONLY one line of JSON, nothing else:
 {"size":"small or heavy","pick":"opus or gpt","reason":"one sentence"}`,
 
-  build: (req, plan) => `You are the BUILDER for a two-AI engineering council. Implement the agreed plan below in this working directory (a dedicated git worktree). Write real, working code. Do not ask questions; make sensible choices and note them. Do not run git commit - the council commits for you.
-
+  build: (req, plan, resumed) => `You are the BUILDER for a two-AI engineering council. Implement the agreed plan below in this working directory (a dedicated git worktree). Write real, working code. Do not ask questions; make sensible choices and note them. Do not run git commands - the council commits for you.
+Your commands run in a sandbox that can only write inside this folder. If you need scratch space, use a tmp/ folder here. For Python packages, create a virtual env here (python -m venv .venv).
+${resumed ? '\nNOTE: an earlier attempt was interrupted, so this folder may already contain partial work. Check what exists first, then finish the plan.\n' : ''}
 USER REQUEST:
 ${req}
 
@@ -70,7 +78,7 @@ ${plan}
 
 When done, reply with a short summary of what you changed and anything the user must do.`,
 
-  review: (req, plan, diff) => `You are the REVIEWER on a two-AI engineering council. Another AI implemented the plan below. Review the diff for bugs, missing pieces, and mismatches with the plan. Be concrete and brief (under 300 words). DO NOT modify files.
+  review: (req, plan, diff) => `You are the REVIEWER on a two-AI engineering council. Another AI implemented the plan below. Review the diff for bugs, missing pieces, and mismatches with the plan. The working directory contains the finished code, so you can open the files. Be concrete and brief (under 300 words). DO NOT modify files.
 
 USER REQUEST:
 ${req}
@@ -85,6 +93,19 @@ Finish with exactly one final line, either:
 VERDICT: APPROVE
 or
 VERDICT: REQUEST_CHANGES`,
+
+  resolve: (req, plan, files, base) => `You are fixing a MERGE CLASH for a two-AI engineering council. This task was built while other work was merged into "${base}". Git has now merged the latest "${base}" into this folder, and these files contain clash markers (<<<<<<<, =======, >>>>>>>):
+${files.map(f => `- ${f}`).join('\n')}
+
+For each file: keep BOTH sides' intended behaviour (this task's changes AND the newer changes from "${base}"), remove every clash marker, and make sure the result works together. Run the project's tests if there are any. Do not run git commands - the council commits for you.
+
+THIS TASK'S REQUEST:
+${req}
+
+THIS TASK'S AGREED PLAN:
+${plan}
+
+When done, briefly explain how you combined each file.`,
 };
 
 const verdictOf = (text, good) => new RegExp(`VERDICT:\\s*${good}`, 'i').test(text.split(/\r?\n/).slice(-4).join('\n'));
@@ -106,17 +127,17 @@ class Council extends EventEmitter {
     this.store = store;
     this.children = new Map(); // taskId -> Set of running child processes
     this.cancelled = new Set();
-    // Anything that was mid-run when the app closed is now stale.
+    this.stopping = false;
+    // Anything that was mid-run when the app last closed (or crashed) can be resumed.
     for (const t of store.data.tasks) {
-      if (['debating', 'routing', 'building', 'reviewing'].includes(t.status)) {
-        t.status = 'failed'; t.error = 'Interrupted (app was closed). Use Retry.';
-      }
+      if (BUSY.includes(t.status)) { t.resumeFrom = t.status; t.status = 'interrupted'; }
     }
   }
 
   get settings() { return this.store.data.settings; }
   get project() { return this.store.data.project; }
   task(id) { return this.store.data.tasks.find(t => t.id === id); }
+  runningCount() { return this.store.data.tasks.filter(t => BUSY.includes(t.status)).length; }
 
   update(t, patch = {}) {
     Object.assign(t, patch, { updatedAt: Date.now() });
@@ -144,7 +165,7 @@ class Council extends EventEmitter {
     };
     this.store.data.tasks.unshift(t);
     this.update(t);
-    this.debate(t).catch(e => this.fail(t, e));
+    this.run(t, this.debate);
     return t;
   }
 
@@ -153,6 +174,7 @@ class Council extends EventEmitter {
   }
 
   async ask(t, who, prompt, mode = 'think', cwd = t.project) {
+    if (this.stopping) throw new Error('Council is closing');
     if (this.cancelled.has(t.id)) throw new Error('Cancelled');
     const u = t.usage || (t.usage = { calls: 0, tokens: 0, cost: 0, seconds: 0 });
     const limit = Number(this.settings.maxCallsPerTask) || 25;
@@ -170,7 +192,6 @@ class Council extends EventEmitter {
         onSpawn: c => { child = c; if (!this.children.has(t.id)) this.children.set(t.id, new Set()); this.children.get(t.id).add(c); },
       });
       u.tokens += r.usage.tokens; u.cost += r.usage.cost;
-      if (who !== 'gpt') this.log(t, r.text + '\n'); // Claude's stdout is JSON, so show the answer text
       return r.text;
     } finally {
       u.seconds += Math.round((Date.now() - started) / 1000);
@@ -181,21 +202,24 @@ class Council extends EventEmitter {
   }
 
   fail(t, e) {
-    if (this.cancelled.has(t.id)) { this.cancelled.delete(t.id); return this.update(t, { status: 'cancelled' }); }
-    this.say(t, 'system', 'error', String(e && e.message || e));
-    this.update(t, { status: 'failed', error: String(e && e.message || e) });
+    if (this.stopping) return; // closing: the task stays "interrupted" and resumes next time
+    const from = BUSY.includes(t.status) ? t.status : t.resumeFrom;
+    if (this.cancelled.has(t.id)) {
+      this.cancelled.delete(t.id);
+      return this.update(t, { status: 'cancelled', resumeFrom: from });
+    }
+    const msg = String(e && e.message || e);
+    this.say(t, 'system', 'error', msg);
+    this.update(t, { status: 'failed', error: msg, resumeFrom: from });
   }
 
   // ---- Stage 1: debate until agreement ----
   async debate(t) {
     this.update(t, { status: 'debating', error: null });
     let peer = this.peerFor(t);
-    if (peer === 'gpt') {
-      const { probe } = require('./agents');
-      if (!probe(this.settings).codex.ok) {
-        peer = 'sonnet';
-        this.say(t, 'system', 'note', 'Codex CLI is not available, so Claude Sonnet is standing in as the peer for this task. Install Codex to get GPT in the council.');
-      }
+    if (peer === 'gpt' && !probe(this.settings).codex.ok) {
+      peer = 'sonnet';
+      this.say(t, 'system', 'note', 'Codex CLI is not available, so Claude Sonnet is standing in as the peer for this task. Install Codex to get GPT in the council.');
     }
     t.peer = peer;
 
@@ -219,6 +243,7 @@ class Council extends EventEmitter {
     await this.route(t);
   }
 
+  // Revise after the peer's last critique, then carry on debating.
   async resumeDebate(t) {
     this.update(t, { status: 'debating', error: null });
     const last = [...t.messages].reverse().find(m => m.kind === 'critique');
@@ -228,10 +253,18 @@ class Council extends EventEmitter {
     await this.debate(t);
   }
 
+  // Pick the debate back up from exactly where it stopped.
+  async continueDebate(t) {
+    const last = [...t.messages].reverse().find(m => ['proposal', 'critique', 'agree'].includes(m.kind));
+    if (last && last.kind === 'agree') return this.route(t);
+    if (last && last.kind === 'critique') return this.resumeDebate(t);
+    return this.debate(t);
+  }
+
   // ---- Stage 2: both vote on size and builder ----
   async route(t) {
-    this.update(t, { status: 'routing' });
-    const peer = t.peer;
+    this.update(t, { status: 'routing', error: null });
+    const peer = t.peer || this.peerFor(t);
     const [lv, pv] = await Promise.all([
       this.ask(t, 'opus', P.vote(t.request, t.plan, 'Claude Opus (the lead)')),
       this.ask(t, peer, P.vote(t.request, t.plan, peer === 'gpt' ? 'GPT (the peer)' : 'Claude Sonnet (the peer)')),
@@ -243,7 +276,7 @@ class Council extends EventEmitter {
     else if (lead.pick === other.pick) { executor = lead.pick; why = `Heavy task; both voted for ${NAMES[executor]}.`; }
     else { executor = lead.pick; why = `Heavy task; votes split, so the lead's pick (${NAMES[executor]}) wins.`; }
     if (executor === 'gpt' && peer !== 'gpt') { executor = 'opus'; why += ' (Codex unavailable, so Opus builds.)'; }
-    const votes = { [ 'opus' ]: lead, [peer]: other };
+    const votes = { opus: lead, [peer]: other };
     this.say(t, 'system', 'vote', `Votes:\n• Opus: ${lead.size}, pick ${lead.pick} — ${lead.reason}\n• ${NAMES[peer]}: ${other.size}, pick ${other.pick} — ${other.reason}\n\nDecision: ${why}`);
     this.update(t, { votes, executor });
     if (this.settings.approveBeforeBuild) return this.update(t, { status: 'awaiting-build' });
@@ -252,12 +285,14 @@ class Council extends EventEmitter {
 
   // ---- Stage 3: build in an isolated worktree ----
   async build(t) {
+    this.update(t, { status: 'building', error: null });
     const st = g.status(t.project);
     if (!st.repo || !st.hasCommit) throw new Error('The project must be a git repository with at least one commit. Use "Init git" on the project.');
     if (!t.wt) this.update(t, { wt: g.addWorktree(t.project, t.id) });
-    this.update(t, { status: 'building' });
+    else g.ensureWorktree(t.project, t.wt);
+    t.buildAttempts = (t.buildAttempts || 0) + 1;
     this.say(t, 'system', 'note', `${NAMES[t.executor]} is building on branch ${t.wt.branch}.`);
-    const summary = await this.ask(t, t.executor, P.build(t.request, t.plan), 'build', t.wt.dir);
+    const summary = await this.ask(t, t.executor, P.build(t.request, t.plan, t.buildAttempts > 1), 'build', t.wt.dir);
     this.say(t, t.executor, 'build', summary);
     g.commitAll(t.wt.dir, `Council task ${t.id}: ${t.title}`);
     await this.reviewStage(t);
@@ -265,8 +300,9 @@ class Council extends EventEmitter {
 
   // ---- Stage 4: the other AI reviews the diff ----
   async reviewStage(t) {
-    this.update(t, { status: 'reviewing' });
-    const d = g.diff(t.project, t.wt.baseCommit, t.wt.branch);
+    this.update(t, { status: 'reviewing', error: null });
+    g.ensureWorktree(t.project, t.wt);
+    const d = g.diff(t.project, t.wt);
     if (!d) {
       this.say(t, 'system', 'note', 'The builder made no file changes.');
       return this.update(t, { status: 'awaiting-merge', review: { verdict: 'EMPTY', stat: '' } });
@@ -276,7 +312,25 @@ class Council extends EventEmitter {
     const text = await this.ask(t, reviewer, P.review(t.request, t.plan, d.slice(0, 80000)), 'think', t.wt.dir);
     const ok = verdictOf(text, 'APPROVE');
     this.say(t, reviewer, ok ? 'approve' : 'changes', text);
-    this.update(t, { status: 'awaiting-merge', review: { verdict: ok ? 'APPROVE' : 'REQUEST_CHANGES', by: reviewer, stat: g.diffStat(t.project, t.wt.baseCommit, t.wt.branch) } });
+    this.update(t, { status: 'awaiting-merge', review: { verdict: ok ? 'APPROVE' : 'REQUEST_CHANGES', by: reviewer, stat: g.diffStat(t.project, t.wt) } });
+  }
+
+  // ---- Stage 5 (only when needed): fix a merge clash on the task's own branch ----
+  async resolveClash(t) {
+    this.update(t, { status: 'resolving', error: null });
+    g.ensureWorktree(t.project, t.wt);
+    const files = g.startSync(t.wt.dir, t.wt.baseBranch);
+    if (files.length) {
+      const fixer = t.executor || 'opus';
+      this.say(t, 'system', 'note', `${NAMES[fixer]} is combining both versions of: ${files.join(', ')}`);
+      const summary = await this.ask(t, fixer, P.resolve(t.request, t.plan, files, t.wt.baseBranch), 'build', t.wt.dir);
+      this.say(t, fixer, 'build', summary);
+      const left = g.markersLeft(t.wt.dir, files);
+      if (left.length) throw new Error(`Clash markers are still in: ${left.join(', ')}. Use Retry, or fix them by hand with "Open task folder".`);
+    }
+    g.finishSync(t.wt.dir, `Council: bring task ${t.id} up to date with ${t.wt.baseBranch}`);
+    this.say(t, 'system', 'note', 'The clash is fixed on the task branch. Reviewing again…');
+    await this.reviewStage(t);
   }
 
   // ---- User actions ----
@@ -304,31 +358,45 @@ class Council extends EventEmitter {
   merge(id) {
     const t = this.task(id); if (!t || t.status !== 'awaiting-merge') return;
     try {
-      g.merge(t.project, t.wt.baseBranch, t.wt.branch, `Merge council task ${t.id}: ${t.title}`);
-      t.status = 'merged';
-      g.removeWorktree(t.project, t.wt.dir, t.wt.branch, true);
-      this.say(t, 'system', 'note', `Merged into ${t.wt.baseBranch}.`);
-    } catch (e) { this.say(t, 'system', 'error', `Merge failed: ${e.message}`); }
+      g.merge(t.project, t.wt, `Merge council task ${t.id}: ${t.title}`);
+    } catch (e) {
+      if (e.kind === 'clash') {
+        this.say(t, 'system', 'error', `This task clashes with changes already in "${t.wt.baseBranch}" (usually another task that was merged first).\nClashing files: ${e.files.join(', ')}\n\nClick "Let AI fix the clash": the builder combines both versions on this task's own branch, then it is reviewed again. Your project is not touched until you merge.`);
+        return this.update(t, { status: 'clash', clashFiles: e.files });
+      }
+      return this.say(t, 'system', 'error', e.message);
+    }
+    t.status = 'merged';
+    g.removeWorktree(t.project, t.wt.dir, t.wt.branch, true);
+    this.say(t, 'system', 'note', `Merged into ${t.wt.baseBranch}.`);
   }
+  fixClash(id) { const t = this.task(id); if (t && t.status === 'clash') this.run(t, this.resolveClash); }
   reject(id) {
-    const t = this.task(id); if (!t || t.status === 'rejected' || t.status === 'merged') return;
+    const t = this.task(id); if (!t || t.status === 'rejected' || t.status === 'merged' || BUSY.includes(t.status)) return;
     t.status = 'rejected';
     if (t.wt) g.removeWorktree(t.project, t.wt.dir, t.wt.branch, true);
     t.wt = null;
     this.say(t, 'system', 'note', 'Rejected; branch and worktree removed.');
   }
   cancel(id) {
-    const t = this.task(id); if (!t) return;
+    const t = this.task(id); if (!t || !BUSY.includes(t.status)) return;
+    t.resumeFrom = t.status;
     this.cancelled.add(id);
-    for (const c of this.children.get(id) || []) killTree(c);
-    if (!this.children.has(id)) this.update(t, { status: 'cancelled' });
+    const kids = this.children.get(id);
+    if (kids && kids.size) for (const c of kids) killTree(c);
+    else this.update(t, { status: 'cancelled' });
   }
-  retry(id) {
-    const t = this.task(id); if (!t || !['failed', 'cancelled'].includes(t.status)) return;
-    this.say(t, 'user', 'note', 'Retry.');
-    if (t.wt) this.run(t, this.build);
-    else if (t.executor) this.run(t, this.route);
-    else this.run(t, this.debate);
+  // Retry a failed/stopped task, or resume one the app was closed on, from the step it was in.
+  resume(id) {
+    const t = this.task(id); if (!t || !['interrupted', 'failed', 'cancelled'].includes(t.status)) return;
+    const from = BUSY.includes(t.resumeFrom) ? t.resumeFrom : (t.wt ? 'building' : t.executor ? 'routing' : 'debating');
+    this.say(t, 'system', 'note', `Continuing from ${STEP_LABEL[from]}.`);
+    const step = { debating: this.continueDebate, routing: this.route, building: this.build, reviewing: this.reviewStage, resolving: this.resolveClash }[from];
+    this.run(t, step);
+  }
+  retry(id) { this.resume(id); }
+  resumeAll() {
+    for (const t of this.store.data.tasks) if (t.status === 'interrupted') this.resume(t.id);
   }
   remove(id) {
     const t = this.task(id); if (!t) return;
@@ -338,6 +406,15 @@ class Council extends EventEmitter {
     this.store.save();
     this.emit('removed', id);
   }
+  // App is quitting: stop all AI work; running tasks become "interrupted" and resume next launch.
+  shutdown() {
+    this.stopping = true;
+    for (const t of this.store.data.tasks) {
+      if (BUSY.includes(t.status)) { t.resumeFrom = t.status; t.status = 'interrupted'; }
+    }
+    for (const set of this.children.values()) for (const c of set) killTree(c);
+    this.store.flush();
+  }
 }
 
-module.exports = { Council, NAMES };
+module.exports = { Council, NAMES, BUSY };

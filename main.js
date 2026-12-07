@@ -1,41 +1,124 @@
-const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Tray, Menu, nativeImage } = require('electron');
 const path = require('path');
 const { Store } = require('./src/store');
 const { Council } = require('./src/council');
-const { probe } = require('./src/agents');
+const { probe, containment } = require('./src/agents');
 const g = require('./src/git');
 
-let win, store, council;
+// Tests can use their own data folder (and so their own single-instance lock),
+// so they never touch the user's real tasks or their open Council window.
+if (process.env.COUNCIL_USER_DATA) app.setPath('userData', process.env.COUNCIL_USER_DATA);
+
+// Only one Council at a time (a second copy would fight over the same task file).
+if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
+
+let win, tray, store, council;
+let quitting = false;
+let trayHintShown = false;
+const ICON = path.join(__dirname, 'assets', 'icon.png');
+const startHidden = process.argv.includes('--hidden');
 
 function send(ch, payload) { if (win && !win.isDestroyed()) win.webContents.send(ch, payload); }
+
+function showWindow() {
+  if (!win || win.isDestroyed()) createWindow();
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
 
 function createWindow() {
   win = new BrowserWindow({
     width: 1400, height: 900, minWidth: 1000, minHeight: 650,
-    backgroundColor: '#0f1115', title: 'Council',
-    autoHideMenuBar: true,
+    backgroundColor: '#0f1115', title: 'Council', icon: ICON,
+    autoHideMenuBar: true, show: !startHidden,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
   });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+
+  // Closing the window keeps Council running in the tray, so tasks keep going.
+  win.on('close', e => {
+    if (quitting || !store.data.settings.keepInTray) return;
+    e.preventDefault();
+    win.hide();
+    if (!trayHintShown && tray) {
+      trayHintShown = true;
+      const n = council.runningCount();
+      tray.displayBalloon({
+        iconType: 'info', title: 'Council is still running',
+        content: n ? `${n} task(s) keep working in the background. Right-click the tray icon to quit.`
+          : 'Council stays in the tray. Right-click the tray icon to quit.',
+      });
+    }
+  });
+
   // Self-test: COUNCIL_SMOKE=<png path> renders the window, saves a screenshot, quits.
   if (process.env.COUNCIL_SMOKE) {
     win.webContents.once('did-finish-load', () => setTimeout(async () => {
-      require('fs').writeFileSync(process.env.COUNCIL_SMOKE, (await win.webContents.capturePage()).toPNG());
+      const fs = require('fs');
+      fs.writeFileSync(process.env.COUNCIL_SMOKE, (await win.webContents.capturePage()).toPNG());
+      if (process.env.COUNCIL_SMOKE_TRAY) { // closing the window must hide to the tray, not quit
+        win.close();
+        await new Promise(r => setTimeout(r, 1500));
+        fs.writeFileSync(`${process.env.COUNCIL_SMOKE}.tray.json`, JSON.stringify({
+          appStillRunning: true, windowDestroyed: win.isDestroyed(), windowVisible: !win.isDestroyed() && win.isVisible(), trayIcon: !!tray,
+        }));
+      }
+      quitting = true;
       app.quit();
     }, 4000));
   }
 }
 
+async function confirmQuit() {
+  const n = council.runningCount();
+  if (n) {
+    const r = await dialog.showMessageBox(win && win.isVisible() ? win : undefined, {
+      type: 'question', buttons: ['Quit', 'Keep running'], defaultId: 1, cancelId: 1,
+      title: 'Quit Council?',
+      message: `${n} task(s) are still working.`,
+      detail: store.data.settings.autoResume
+        ? 'If you quit now they pause, and continue automatically the next time you open Council.'
+        : 'If you quit now they pause. You can continue them later with the Resume button.',
+    });
+    if (r.response !== 0) return;
+  }
+  quitting = true;
+  app.quit();
+}
+
+function refreshTray() {
+  if (!tray) return;
+  const n = council.runningCount();
+  tray.setToolTip(n ? `Council — ${n} task(s) working` : 'Council');
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Show Council', click: showWindow },
+    { label: n ? `${n} task(s) working…` : 'No tasks running', enabled: false },
+    { type: 'separator' },
+    { label: 'Quit Council', click: confirmQuit },
+  ]));
+}
+
+function applyLoginItem() {
+  const open = !!store.data.settings.startWithWindows;
+  // In development Electron needs the app folder as an argument; the installed app doesn't.
+  const args = app.isPackaged ? ['--hidden'] : [app.getAppPath(), '--hidden'];
+  try { app.setLoginItemSettings({ openAtLogin: open, path: process.execPath, args }); } catch {}
+}
+
+app.on('second-instance', showWindow);
+
 app.whenReady().then(() => {
+  app.setAppUserModelId('com.council.desktop');
   store = new Store(app.getPath('userData'));
   council = new Council(store);
-  council.on('task', t => send('task', t));
+  council.on('task', t => { send('task', t); refreshTray(); });
   council.on('log', l => send('log', l));
-  council.on('removed', id => send('removed', id));
+  council.on('removed', id => { send('removed', id); refreshTray(); });
 
   const h = (ch, fn) => ipcMain.handle(ch, async (_e, ...a) => fn(...a));
   h('state', () => ({ settings: store.data.settings, project: store.data.project, tasks: store.data.tasks }));
-  h('probe', () => probe(store.data.settings));
+  h('probe', () => ({ ...probe(store.data.settings), containment: containment(store.data.settings) }));
   h('projectStatus', () => store.data.project ? g.status(store.data.project) : null);
   h('pickProject', async () => {
     const r = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] });
@@ -44,20 +127,28 @@ app.whenReady().then(() => {
     return store.data.project;
   });
   h('initGit', () => { g.init(store.data.project); return g.status(store.data.project); });
-  h('saveSettings', s => { Object.assign(store.data.settings, s); store.save(); return store.data.settings; });
+  h('saveSettings', s => { Object.assign(store.data.settings, s); store.save(); applyLoginItem(); return store.data.settings; });
   h('newTask', text => council.createTask(text));
-  for (const a of ['approveBuild', 'acceptLeadPlan', 'extraRound', 'merge', 'reject', 'cancel', 'retry', 'remove']) {
+  for (const a of ['approveBuild', 'acceptLeadPlan', 'extraRound', 'merge', 'reject', 'cancel', 'retry', 'resume', 'fixClash', 'remove']) {
     h(a, id => council[a](id));
   }
   h('setExecutor', (id, who) => council.setExecutor(id, who));
   h('rework', (id, note) => council.rework(id, note));
   h('openPath', p => shell.openPath(p));
 
+  tray = new Tray(nativeImage.createFromPath(ICON).resize({ width: 16, height: 16, quality: 'best' }));
+  tray.on('click', showWindow);
+  refreshTray();
+  applyLoginItem();
   createWindow();
+
+  // Tasks that were working when Council last closed (or the PC restarted) pick up where they left off.
+  if (store.data.settings.autoResume && !process.env.COUNCIL_SMOKE) setTimeout(() => council.resumeAll(), 1500);
 });
 
 app.on('before-quit', () => {
-  for (const set of council.children.values()) for (const c of set) { try { require('./src/agents').killTree(c); } catch {} }
-  store.flush();
+  quitting = true;
+  if (council) council.shutdown();
+  else if (store) store.flush();
 });
-app.on('window-all-closed', () => app.quit());
+app.on('window-all-closed', () => { if (!store || !store.data.settings.keepInTray || quitting) app.quit(); });

@@ -12,8 +12,12 @@ const DEFAULT_SETTINGS = {
   maxRounds: 3,            // debate rounds before asking you to break the tie
   approveBeforeBuild: true, // pause for your OK before an agent writes code
   builderCommands: true,   // builders may run commands (npm install, tests) in their own folder
-  builderNetwork: true,    // Codex builder may use the internet (needed for npm install)
-  maxCallsPerTask: 25      // safety limit on AI calls per task, to protect your usage
+  builderNetwork: true,    // builders may use the internet (needed for npm install)
+  claudeSandbox: true,     // run Claude builders' commands inside Codex's Windows sandbox
+  maxCallsPerTask: 25,     // safety limit on AI calls per task, to protect your usage
+  keepInTray: true,        // closing the window keeps Council (and running tasks) going in the tray
+  autoResume: true,        // tasks cut off by quitting / a restart continue on next launch
+  startWithWindows: false  // launch Council (hidden in the tray) when Windows starts
 };
 
 class Store {

@@ -69,3 +69,8 @@ code, .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px
 .logwrap { border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; padding: 12px; }
 #log { flex: 1; margin: 0; overflow: auto; background: #0a0c10; border: 1px solid var(--line); border-radius: 6px; padding: 10px; font: 12px/1.45 Consolas, "Cascadia Mono", monospace; color: #b9c0cf; white-space: pre-wrap; word-break: break-word; }
 .totals { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+.dot.warn { background: var(--warn); }
+.agent.lock { flex-wrap: nowrap; align-items: flex-start; margin-top: 4px; }
+.agent.lock .dot { margin-top: 5px; flex: none; }
+.agent.lock .note { width: auto; padding-left: 0; }
+.s-interrupted, .s-clash { color: var(--warn) !important; }
