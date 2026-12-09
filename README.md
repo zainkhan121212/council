@@ -13,8 +13,8 @@ and a local model on your graphics card. There are no API keys and no extra bill
 2. **Talk to the Boss** (Claude Sonnet) about what you want. Press **Plan it** and Claude Opus reads the project and writes a plan: a few parts, each with a difficulty and an agent.
 3. **Check the plan** on the right. Change the agent for any part (Opus, Sonnet, GPT or local Qwen), then **Approve**.
 4. **The team builds.** Each part runs in its own git worktree and branch, in a visible tab, in the right order. Hard parts go to the strongest models, easy parts to Sonnet or Qwen. If GPT is near its quota, its parts go to Claude.
-5. **Council merges** the finished parts, runs `npm test`, and **one reviewer** (GPT, or Opus as a fallback) checks the whole change: what was built, **Must fix**, **Small notes**, and a verdict.
-6. **You decide**: Merge into your branch, **Redo** a part (same or another agent), or **Merge anyway**.
+5. **Council merges** the finished parts, runs `npm test` (inside the sandbox), and **one reviewer** (GPT, or Opus as a fallback) checks the whole change: what was built, **Must fix**, **Small notes**, and a verdict.
+6. **You decide**: Merge into your branch, **Redo** a part (same or another agent), or **Merge anyway**. If your project changed while the team worked, Council first tests both together in a throwaway folder.
 
 A watchdog reminds an agent that goes quiet and stops it if it stays stuck; its files are kept so Redo can continue from them.
 An agent waiting for your approval is never typed into: its tab blinks and Windows notifies you.

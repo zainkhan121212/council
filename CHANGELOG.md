@@ -3,6 +3,19 @@
 Each version has a git tag (`v0.6.10`, …) and, from 0.6.10 on, a GitHub Release with its installer.
 Versions 0.5.0 to 0.6.9 were never committed one by one; their work is in the 0.6.10 commit.
 
+## 0.6.12 (2026-12-10)
+
+Three safety fixes for team runs. Each problem was reproduced first.
+
+- Final tests run inside the same Windows sandbox as the agents' commands. Before, a test written by an agent could change files anywhere on the PC. Without the sandbox (Codex not installed) the tests don't run and the result is "Needs work"; Merge anyway still works.
+- Redo after an agent reports FAILED continues from its files instead of deleting them. The same goes for a part whose next agent could not start. Finished work that could not be merged is given to the next agent as `.council/earlier-work.diff`.
+- If your project got new commits while the team worked, Council tests both together in a throwaway folder before merging. If the tests fail, your project stays as it is, and Redo gives the agent the test output. Without tests, Council asks first. "Stop the test" cancels the check.
+- The merge puts exactly the tested files into your project, or nothing if the project changes at that moment.
+- Closing Council stops a running test. The cut-off test doesn't count as a result.
+- The sandbox is also found when Codex is not installed through npm (a `codex.exe` on PATH or set in Settings).
+
+Known limit: if the team's tests already failed and you choose Merge anyway, there is no extra test with your new commits.
+
 ## 0.6.11 (2026-12-09)
 
 Closes gaps left in 0.6.10, most of them found by ChatGPT's follow-up check (section 7 of `docs/QA-report-0.6.9.md`). No new features.
