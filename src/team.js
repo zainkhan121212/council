@@ -306,10 +306,12 @@ class Team extends EventEmitter {
     const dir = path.join(w.folder, '.council', 'worktrees', `team-${run.id}-${p.id}`);
     const branch = `council/team-${run.id}-${p.id}`;
     // Keep the folder when another agent takes over or the team resumes: half-done work is not thrown away.
-    const keep = p.keepWork && fs.existsSync(dir) && gitTry(dir, ['rev-parse', '--is-inside-work-tree']).out === 'true';
+    // (Its own .git must be there: in a half-removed folder git would act on your own project.)
+    const keep = p.keepWork && fs.existsSync(path.join(dir, '.git'));
     let handoff = '';
     if (keep) {
-      const changed = zlist(gitTry(dir, [...GITX, 'status', '--porcelain', '-z']).out).map(l => l.slice(3)).filter(f => f && !f.startsWith('.council'));
+      const changed = [['diff', '--name-only', '-z', 'HEAD'], ['ls-files', '--others', '--exclude-standard', '-z']]
+        .flatMap(a => zlist(gitTry(dir, [...GITX, ...a]).out)).filter(f => !f.startsWith('.council'));
       if (changed.length) handoff = `\nWork already done in this folder by an earlier agent (changed files: ${changed.slice(0, 30).join(', ')}). Check it, keep what is good, and finish the job. Do not start over.\n`;
     } else {
       if (fs.existsSync(dir)) { try { git(w.folder, ['worktree', 'remove', '--force', dir]); } catch {} }
@@ -319,6 +321,10 @@ class Team extends EventEmitter {
     }
     p.keepWork = false;
     fs.mkdirSync(path.join(dir, '.council'), { recursive: true });
+    if (fs.existsSync(this.earlierFile(run, p))) {
+      fs.copyFileSync(this.earlierFile(run, p), path.join(dir, '.council', 'earlier-work.diff'));
+      handoff += '\nAn earlier agent finished this part, but its work could not be combined with the other parts. Its whole change is in .council/earlier-work.diff. Read it and reuse what is good, fitted to the code that is in this folder now.\n';
+    }
     fs.writeFileSync(path.join(dir, '.council', 'brief.md'), brief(w, plan, p) + handoff);
     try { fs.unlinkSync(path.join(dir, '.council', 'done.md')); } catch {}
     Object.assign(p, { dir, branch });
@@ -445,7 +451,7 @@ class Team extends EventEmitter {
 
   partFailed(w, plan, p, e) {
     if (!this.owns(w, plan, p)) return;
-    p.status = 'failed'; p.error = String(e.message || e);
+    p.status = 'failed'; p.keepWork = true; p.error = String(e.message || e); // half-done work from before may be in its folder
     this.note(w, `"${p.title}" could not run: ${p.error}`);
     this.tick(w);
   }
@@ -458,12 +464,17 @@ class Team extends EventEmitter {
     p.summary = d.text.slice(0, 1500); p.finishedAt = Date.now();
     clearInterval(this.timers.get(p.tab));
     try { this.terminals.kill(p.tab); } catch {}
-    if (d.state === 'failed') { p.status = 'failed'; this.note(w, `${MODEL[p.agent]} could not finish "${p.title}": ${d.text.split('\n')[0]}`); return this.tick(w); }
+    if (d.state === 'failed') {
+      p.status = 'failed'; p.keepWork = true;
+      this.note(w, `${MODEL[p.agent]} could not finish "${p.title}": ${d.text.split('\n')[0]}. Its files are kept: "Redo" continues from them, with the same agent or another one.`);
+      return this.tick(w);
+    }
     try {
       g.commitAll(p.dir, `Team part ${p.id}: ${p.title} (${MODEL[p.agent]})`);
       await this.serial(plan.run.id, () => this.mergePart(w, plan, p));
       if (!this.owns(w, plan, p)) return;
       p.status = 'merged'; p.remerge = false;
+      try { fs.rmSync(this.earlierFile(plan.run, p), { force: true }); } catch {}
       g.removeWorktree(w.folder, p.dir, p.branch, false);
       this.note(w, `${MODEL[p.agent]} finished "${p.title}". Merged into the team branch.`);
     } catch (e) {
@@ -471,6 +482,16 @@ class Team extends EventEmitter {
       p.status = 'failed'; p.error = e.message; this.note(w, `Could not merge "${p.title}": ${e.message}`);
     }
     this.tick(w);
+  }
+  // A finished part that could not be merged: its whole change is kept here for the next agent.
+  earlierFile(run, p) { return path.join(run.dir, '.council', `earlier-${p.id}.diff`); }
+  keepEarlier(run, p) {
+    g.commitAll(p.dir, `Team part ${p.id}: ${p.title} (not merged)`);
+    const r = spawnSync('git', ['diff', '--binary', `${run.branch}...${p.branch}`], { cwd: p.dir, ...OPTS, encoding: 'buffer' }); // bytes: not every file is UTF-8
+    if (r.status !== 0) throw new Error(String(r.stderr || 'git diff failed').slice(0, 300));
+    if (!r.stdout.length) return;
+    fs.mkdirSync(path.join(run.dir, '.council'), { recursive: true });
+    fs.writeFileSync(this.earlierFile(run, p), r.stdout);
   }
   // Run merges into one team folder one after another, never two at once.
   serial(key, fn) {
@@ -645,14 +666,24 @@ ${diff}`;
     if (run.status === 'reviewing') return { error: 'Wait until the final review is finished.' };
     if (run.status === 'merged') return { error: 'This team is already merged. Ask the Boss for a new plan instead.' };
     if (p.status === 'merging') return { error: 'This part is being merged right now. Try again in a moment.' };
+    // A stopped, paused or failed part keeps its files (Council told the user so): the next agent continues
+    // from them. If its work was finished but not merged, the new agent gets that change to reuse.
+    // A working part (the user confirmed dropping it) or a merged one starts fresh.
+    const own = !!p.dir && fs.existsSync(path.join(p.dir, '.git'));
+    const idle = ['stopped', 'paused', 'failed'].includes(p.status);
+    const keep = idle && own && !!p.keepWork;
+    if (idle && own && !keep) {
+      try { this.keepEarlier(run, p); }
+      catch (e) { return { error: `Could not save this part's earlier work, so nothing was changed: ${e.message}` }; }
+    }
     if (ACTIVE.includes(p.status)) { clearInterval(this.timers.get(p.tab)); try { this.terminals.kill(p.tab); } catch {} }
-    // A stopped or paused part keeps its files (Council told the user so): the next agent continues
-    // from them. A working part (the user confirmed dropping it) or a finished one starts fresh.
-    const keep = !!p.keepWork && ['stopped', 'paused'].includes(p.status) && !!p.dir && fs.existsSync(p.dir);
     if (p.dir && p.status !== 'merged' && !keep) g.removeWorktree(w.folder, p.dir, p.branch, true);
     const before = p.agent;
     if (agent && MODEL[agent]) p.agent = agent;
-    p.redoNote = note || (p.summary || p.error || '');
+    // The next agent learns why it is needed: your note, what the last agent reported, and failing tests.
+    const o = plan.output;
+    p.redoNote = [note || '', ...(!note || p.status === 'failed' ? [p.summary, p.error] : []),
+      o && o.tests && !o.tests.ok && !o.tests.notRun ? `The tests of the whole project failed. End of their output:\n${o.tests.tail.slice(-3000)}` : ''].filter(Boolean).join('\n\n');
     Object.assign(p, { status: 'waiting', model: MODEL[p.agent], summary: '', error: '', keepWork: keep, remerge: false });
     if (plan.output) { plan.output = null; this.send('team:output', { ws: w.id }); } // the old review no longer fits
     if (['paused', 'stopped'].includes(run.status)) { // the rest of a paused team continues too

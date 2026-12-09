@@ -334,3 +334,59 @@ test('without the sandbox the tests do not run and the result is not ready', OPT
     assert.ok(!fs.existsSync(path.join(s.w.plan.run.dir, 'ran.txt')));
   } finally { agents.projectTestSpec = real; s.end(); }
 });
+
+test('Redo after FAILED continues from the files and tells the next agent why', OPTS, async () => {
+  const s = setup();
+  await until(() => s.p.status === 'working', 5000);
+  fs.writeFileSync(path.join(s.p.dir, 'almost.js'), 'most of it\n');
+  fs.writeFileSync(path.join(s.p.dir, 'a.txt'), 'changed\n');
+  fs.writeFileSync(path.join(s.p.dir, '.council', 'done.md'), 'FAILED: one test still fails');
+  assert.ok(await until(() => s.p.status === 'failed', 10000));
+  const old = s.p.tab;
+  assert.ok(s.team.redo(s.w.id, 'p1', 'opus', 'try the other way').ok);
+  assert.ok(await until(() => s.p.status === 'working' && s.p.tab !== old, 9000));
+  assert.ok(fs.existsSync(path.join(s.p.dir, 'almost.js')));
+  const b = fs.readFileSync(path.join(s.p.dir, '.council', 'brief.md'), 'utf8');
+  assert.match(b, /try the other way/);
+  assert.match(b, /one test still fails/);
+  assert.match(b, /changed files: a\.txt, almost\.js/);
+  s.finish();
+  assert.ok(await until(() => done(s), 20000));
+  assert.ok(fs.existsSync(path.join(s.w.plan.run.dir, 'almost.js')), 'the kept work is in the result');
+  s.end();
+});
+
+test('an agent that cannot start does not cost the half-done work', OPTS, async () => {
+  const s = setup();
+  await until(() => s.p.status === 'working', 5000);
+  fs.writeFileSync(path.join(s.p.dir, 'half.txt'), 'half\n');
+  s.team.stop(s.w.id);
+  const create = s.team.terminals.create;
+  s.team.terminals.create = () => ({ ok: false, error: 'no terminal' });
+  s.team.resume(s.w.id);
+  assert.ok(await until(() => s.p.status === 'failed', 5000));
+  s.team.terminals.create = create;
+  assert.ok(s.team.redo(s.w.id, 'p1', '', '').ok);
+  assert.ok(await until(() => s.p.status === 'working', 9000));
+  assert.ok(fs.existsSync(path.join(s.p.dir, 'half.txt')));
+  s.end();
+});
+
+test('finished work that could not be merged is handed to the next agent', OPTS, async () => {
+  const s = setup();
+  await until(() => s.p.status === 'working', 5000);
+  const run = s.w.plan.run, real = agents.runAgent;
+  fs.writeFileSync(path.join(run.dir, 'a.txt'), 'team\n'); git(run.dir, ['commit', '-qam', 'team']);
+  fs.writeFileSync(path.join(s.p.dir, 'a.txt'), Buffer.from('my finished work caf\xe9\n', 'latin1')); // not UTF-8
+  agents.runAgent = async () => { throw new Error('no quota'); };
+  try {
+    s.finish();
+    assert.ok(await until(() => s.p.status === 'failed', 15000));
+    const old = s.p.tab;
+    assert.ok(s.team.redo(s.w.id, 'p1', '', '').ok);
+    assert.ok(await until(() => s.p.status === 'working' && s.p.tab !== old, 9000));
+    assert.strictEqual(fs.readFileSync(path.join(s.p.dir, 'a.txt'), 'utf8').trim(), 'team', 'starts from the newest team code');
+    assert.match(fs.readFileSync(path.join(s.p.dir, '.council', 'earlier-work.diff'), 'latin1'), /\+my finished work caf\xe9\n/);
+    assert.match(fs.readFileSync(path.join(s.p.dir, '.council', 'brief.md'), 'utf8'), /earlier-work\.diff/);
+  } finally { agents.runAgent = real; s.end(); }
+});
