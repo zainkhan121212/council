@@ -256,7 +256,7 @@ for (const [kind, text] of Object.entries(REVIEWS)) {
     assert.ok(await until(() => s.w.plan.run.status === 'ready', 20000));
     s.w.plan.output.reviews[0].text = text; // as an older Council saved it
     if (kind === 'bad') {
-      const r = s.team.mergeToBase(s.w.id);
+      const r = await s.team.mergeToBase(s.w.id);
       assert.ok(r.needForce, 'merge asks first');
       assert.strictEqual(s.w.plan.run.status, 'needswork');
       Object.assign(s.w.plan.output, { ready: true, problems: [] }); s.w.plan.run.status = 'ready';
@@ -264,7 +264,7 @@ for (const [kind, text] of Object.entries(REVIEWS)) {
     new Team({ store: s.team.store, boss: s.boss, terminals: s.team.terminals, send() {} }); // Council starts again
     assert.strictEqual(s.w.plan.run.status, kind === 'good' ? 'ready' : 'needswork');
     assert.strictEqual(s.w.plan.output.ready, kind === 'good');
-    assert.ok(s.team.mergeToBase(s.w.id, kind === 'bad').ok, 'Merge (or Merge anyway) still works');
+    assert.ok((await s.team.mergeToBase(s.w.id, kind === 'bad')).ok, 'Merge (or Merge anyway) still works');
     s.end();
   });
 }
@@ -292,4 +292,45 @@ test('removing a project stops the AI that is combining a merge clash', OPTS, as
     assert.strictEqual(git(run.dir, ['status', '--porcelain', '-uno']).trim(), '', 'no half-finished merge is left');
     assert.strictEqual(git(run.dir, ['show', 'HEAD:a.txt']).trim(), 'team');
   } finally { agents.runAgent = real; if (child && !closed) child.kill(); s.end(); }
+});
+
+// ---------- 0.6.12: final tests in the sandbox, FAILED work is kept, the mix is tested before merging ----------
+const TEST_PKG = JSON.stringify({ name: 'x', version: '1.0.0', scripts: { test: 'node t.js' } });
+const done = s => ['ready', 'needswork'].includes(s.w.plan.run.status);
+
+const hasSandbox = !agents.projectTestSpec(os.tmpdir(), { ...SETTINGS, claudeSandbox: true }).error;
+test('final tests run inside the sandbox: they cannot write outside the team folder', { ...OPTS, skip: hasSandbox ? false : 'Codex is not installed here' }, async () => {
+  // not in the temp folder: the sandbox allows writing there
+  const base = fs.mkdtempSync(path.join(__dirname, '..', 'sandbox-test-')), dir = path.join(base, "it's & team");
+  fs.mkdirSync(dir);
+  const s = setup({ start: false });
+  s.team.store.data.settings.claudeSandbox = true;
+  try {
+    fs.writeFileSync(path.join(dir, 'package.json'), TEST_PKG);
+    fs.writeFileSync(path.join(dir, 't.js'), 'require("fs").writeFileSync("inside.txt", "x")');
+    const good = await s.team.runTests({ id: 'a', dir });
+    assert.strictEqual(good.ok, true, good.tail);
+    assert.ok(fs.existsSync(path.join(dir, 'inside.txt')));
+    fs.writeFileSync(path.join(dir, 't.js'), 'require("fs").writeFileSync("../outside.txt", "x")');
+    const bad = await s.team.runTests({ id: 'b', dir });
+    assert.strictEqual(bad.ok, false);
+    assert.match(bad.tail, /EPERM|EACCES/);
+    assert.ok(!fs.existsSync(path.join(base, 'outside.txt')), 'nothing written outside');
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+test('without the sandbox the tests do not run and the result is not ready', OPTS, async () => {
+  const real = agents.projectTestSpec;
+  agents.projectTestSpec = () => ({ error: 'no sandbox' });
+  const s = setup();
+  try {
+    await until(() => s.p.status === 'working', 5000);
+    fs.writeFileSync(path.join(s.p.dir, 'package.json'), TEST_PKG);
+    fs.writeFileSync(path.join(s.p.dir, 't.js'), 'require("fs").writeFileSync("ran.txt", "x")');
+    s.finish();
+    assert.ok(await until(() => done(s), 20000));
+    assert.strictEqual(s.w.plan.run.status, 'needswork');
+    assert.deepStrictEqual(s.w.plan.output.problems, ['the tests could not run safely']);
+    assert.ok(!fs.existsSync(path.join(s.w.plan.run.dir, 'ran.txt')));
+  } finally { agents.projectTestSpec = real; s.end(); }
 });

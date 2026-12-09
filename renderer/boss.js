@@ -355,7 +355,7 @@
         : run.status === 'merged' ? `<div class="note">Merged${o.mergedAnyway ? ' (although it needed work)' : ''}.</div>` : ''}
       ${o.reviews.map(r => `<section class="review"><h3>${esc(r.by)}</h3><div>${md(r.text)}</div></section>`).join('')}
       ${o.diffCut && o.diffCut.length ? `<div class="note">The change was too big to send whole. The reviewer saw these files only by name (it could open them): ${esc(o.diffCut.join(', '))}</div>` : ''}
-      ${o.tests ? `<section><h3>Tests: <span class="${o.tests.ok ? 'ok' : 'bad'}">${o.tests.ok ? 'pass' : 'fail'}</span></h3><pre>${esc(o.tests.tail)}</pre></section>` : '<section><h3>Tests</h3><div class="note">This project has no "npm test".</div></section>'}
+      ${o.tests ? `<section><h3>Tests: <span class="${o.tests.ok ? 'ok' : 'bad'}">${o.tests.notRun ? 'not run' : o.tests.ok ? 'pass' : 'fail'}</span></h3><pre>${esc(o.tests.tail)}</pre></section>` : '<section><h3>Tests</h3><div class="note">This project has no "npm test".</div></section>'}
       <section><h3>Who built what</h3>${o.parts.map(x => `<div class="who"><span class="wdot ${(AG[x.agent] || {}).cls || ''}"></span><b>${esc(x.title)}</b> — ${esc(x.model)}${x.summary ? `<div class="note">${esc(x.summary)}</div>` : ''}</div>`).join('')}</section>
       <section><h3>Files changed</h3><pre>${esc(o.files || '')}</pre></section></div>`;
     const m = $('outMerge'); if (m) m.onclick = mergeTeam;

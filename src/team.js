@@ -161,6 +161,7 @@ function verdict(text) {
   return sections === 1 && NOTHING_TO_FIX.test(said) ? 'ready' : 'needs';
 }
 const UNCLEAR = 'the review does not clearly say that nothing must be fixed';
+const testProblem = t => !t || t.ok ? [] : [t.notRun ? 'the tests could not run safely' : 'the tests fail'];
 // Is a saved result really approved? Checked again from the review text itself, never from a saved "ready".
 function approved(o) {
   const real = (o && o.reviews || []).filter(r => !r.failed);
@@ -201,7 +202,7 @@ class Team extends EventEmitter {
   unapprove(plan) {
     const o = plan.output;
     o.ready = false;
-    o.problems = [...(o.tests && !o.tests.ok ? ['the tests fail'] : []), UNCLEAR];
+    o.problems = [...testProblem(o.tests), UNCLEAR];
     plan.run.status = 'needswork';
   }
 
@@ -504,16 +505,21 @@ class Team extends EventEmitter {
   }
   stopFixer(run) { const c = this.fixers.get(run.id); if (c) killTree(c); }
 
-  // npm test without freezing Council: runs in the background, stopped by "Stop team" or after 5 minutes.
+  // npm test without freezing Council: runs in the background, inside the sandbox (see projectTestSpec),
+  // stopped by "Stop team" or after 5 minutes. No "npm test" in the project: undefined.
   runTests(run) {
+    let pkg = null; try { pkg = JSON.parse(fs.readFileSync(path.join(run.dir, 'package.json'), 'utf8')); } catch {}
+    if (!pkg || !pkg.scripts || !pkg.scripts.test) return Promise.resolve(undefined);
+    const spec = agentsMod.projectTestSpec(run.dir, this.settings);
+    if (spec.error) return Promise.resolve({ ok: false, notRun: true, tail: spec.error });
     return new Promise(resolve => {
       let out = '', done = false, timedOut = false;
       const keep = s => { out = (out + s).slice(-20000); };
       let child;
-      try { child = spawn(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['test'], { cwd: run.dir, shell: true, windowsHide: true }); }
+      try { child = spawn(spec.cmd, spec.args, spec.opts); }
       catch (e) { return resolve({ ok: false, tail: String(e.message || e) }); }
       this.tests.set(run.id, child);
-      const end = r => { if (done) return; done = true; clearTimeout(timer); if (this.tests.get(run.id) === child) this.tests.delete(run.id); resolve(r); }; // after Stop and Resume a newer test run may be listed
+      const end = r => { if (done) return; done = true; clearTimeout(timer); if (this.tests.get(run.id) === child) this.tests.delete(run.id); if (!this.closing) resolve(r); }; // after Stop and Resume a newer test run may be listed
       const timer = setTimeout(() => { timedOut = true; killTree(child); }, TEST_TIMEOUT);
       child.stdout.on('data', d => keep(d.toString()));
       child.stderr.on('data', d => keep(d.toString()));
@@ -538,12 +544,11 @@ class Team extends EventEmitter {
     this.note(w, 'All parts are merged. Running the tests and reviewing the whole result…');
     const out = { parts: plan.parts.map(p => ({ title: p.title, agent: p.agent, model: MODEL[p.agent], summary: p.summary })) };
     out.files = gitTry(run.dir, [...GITX, 'diff', '--stat', `${run.baseCommit}..HEAD`]).out;
-    let pkg = null; try { pkg = JSON.parse(fs.readFileSync(path.join(run.dir, 'package.json'), 'utf8')); } catch {}
-    if (pkg && pkg.scripts && pkg.scripts.test) out.tests = await this.runTests(run);
+    out.tests = await this.runTests(run);
     if (!live()) return;
     const { diff, left } = this.reviewDiff(run);
     out.diffCut = left;
-    const ask = `Your team finished "${plan.summary}" in project "${w.name}". Review the combined change below${out.tests ? ` (tests ${out.tests.ok ? 'pass' : 'FAIL'})` : ''}.
+    const ask = `Your team finished "${plan.summary}" in project "${w.name}". Review the combined change below${out.tests ? ` (tests ${out.tests.notRun ? 'were NOT RUN' : out.tests.ok ? 'pass' : 'FAIL'})` : ''}.
 You are in the team's folder and may open files to check them, but keep it short.
 Write for the user in short, plain, simple English:
 1. What was built and how to use it (2-5 lines).
@@ -584,7 +589,7 @@ ${diff}`;
     const real = out.reviews.filter(r => !r.failed);
     out.ready = real.length > 0 && real.every(r => r.verdict === 'ready') && (!out.tests || out.tests.ok);
     out.problems = [
-      ...(out.tests && !out.tests.ok ? ['the tests fail'] : []),
+      ...testProblem(out.tests),
       ...(!real.length ? ['nobody could review it'] : real.some(r => lastVerdict(r.text) === 'needs') ? ['the review found problems'] : real.some(r => r.verdict !== 'ready') ? [UNCLEAR] : []),
     ];
     out.head = gitTry(run.dir, ['rev-parse', 'HEAD']).out;
@@ -687,6 +692,8 @@ ${diff}`;
     this.save(w);
     return { ok: true };
   }
+  // Council closes: no test run stays behind, and its cut-off result counts for nothing.
+  shutdown() { this.closing = true; for (const t of this.tests.values()) killTree(t); }
   // The project is removed from the list: stop its agents but touch no files. Unfinished parts
   // stay in .council/worktrees and on their branches, as the remove dialog promises.
   detach(wsId) {

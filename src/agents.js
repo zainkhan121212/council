@@ -76,6 +76,11 @@ const codexSandboxExe = () => once('codexExe', () => {
   const found = findFile(path.join(NPM_ROOT, '@openai'), 'codex.exe', 8);
   return found && isRealExe(found) ? found : null;
 });
+// Codex installed another way (a codex.exe on PATH or set in Settings) has the same command.
+const sandboxExe = settings => {
+  const own = codexSandboxExe(), c = own ? null : resolveCodex(settings);
+  return own || (c && isRealExe(c.cmd) ? c.cmd : null);
+};
 const gitBash = () => once('bash', () => {
   for (const g of whereAll('git')) {
     const b = path.join(path.dirname(path.dirname(g)), 'bin', 'bash.exe');
@@ -87,7 +92,7 @@ const pwshExe = () => once('pwsh', () => whereAll('pwsh').find(p => /\.exe$/i.te
 
 /** How each builder is contained right now (shown in the app). */
 function containment(settings) {
-  const sbx = !!codexSandboxExe();
+  const sbx = !!sandboxExe(settings);
   // Commands run in the Windows sandbox. If it is wanted but missing, commands are turned off
   // (fail safe); only turning the sandbox off in Settings allows commands behind the guard alone.
   const want = settings.claudeSandbox !== false;
@@ -107,6 +112,24 @@ function cacheEnv() {
     PIP_CACHE_DIR: path.join(base, 'pip'),
     YARN_CACHE_FOLDER: path.join(base, 'yarn'),
   };
+}
+
+/**
+ * How to run a project's own "npm test": { cmd, args, opts }, or { error } when it may not run.
+ * The team's agents wrote those tests, so they run inside the same Windows sandbox as the agents'
+ * commands (write only inside `dir` and the temp folder). If the sandbox is wanted but missing,
+ * nothing runs (fail safe); only turning it off in Settings runs the tests without it.
+ */
+function projectTestSpec(dir, settings) {
+  const opts = { cwd: dir, windowsHide: true, env: { ...process.env, ...cacheEnv(), npm_config_update_notifier: 'false' } };
+  if (settings.claudeSandbox === false) return { cmd: process.platform === 'win32' ? 'npm.cmd' : 'npm', args: ['test'], opts: { ...opts, shell: true } };
+  const exe = sandboxExe(settings);
+  if (!exe) return { error: 'The Windows sandbox (from Codex) was not found, so Council did not run the project\'s tests. Install Codex: npm install -g @openai/codex' };
+  const args = ['sandbox', '-c', 'sandbox_mode=workspace-write',
+    '-c', `sandbox_workspace_write.writable_roots=${JSON.stringify([fwd(dir)])}`,
+    '-c', `sandbox_workspace_write.network_access=${!!settings.builderNetwork}`,
+    '--', 'cmd.exe', '/d', '/s', '/c', 'npm test'];
+  return { cmd: exe, args, opts };
 }
 
 // ---------- Claude builder guard (PreToolUse hook) ----------
@@ -291,7 +314,7 @@ function runAgent({ who, prompt, cwd, mode = 'think', settings, opts = {}, onDat
     const env = { ...process.env, ...cacheEnv(), COUNCIL_WORKTREE: cwd };
     if (who !== 'gpt' && mode === 'build' && containment(settings).claude === 'sandbox') {
       Object.assign(env, {
-        COUNCIL_SANDBOX_EXE: codexSandboxExe(),
+        COUNCIL_SANDBOX_EXE: sandboxExe(settings),
         COUNCIL_SANDBOX_NET: settings.builderNetwork ? '1' : '0',
         COUNCIL_BASH: gitBash(),
         COUNCIL_PWSH: pwshExe(),
@@ -439,7 +462,7 @@ function teamAgentSpec(agent, settings, prompt, opts = {}) {
     // The same lock as headless builders: --restricted keeps file tools in the folder (and skips
     // your personal settings, which also saves ~25k tokens); commands run inside the Windows
     // sandbox through the guard. If the sandbox is wanted but missing, commands are turned off.
-    const sbx = codexSandboxExe(), bash = gitBash();
+    const sbx = sandboxExe(settings), bash = gitBash();
     const wantSandbox = settings.claudeSandbox !== false;
     const cmds = !!settings.builderCommands && (!wantSandbox || !!(sbx && bash));
     const tools = ['Read', 'Glob', 'Grep', 'Write', 'Edit', ...(cmds ? ['Bash', 'PowerShell'] : [])];
@@ -526,4 +549,4 @@ async function startQwenNow(settings) {
 }
 function stopQwen() { if (llamaProc) { killTree(llamaProc); llamaProc = null; } }
 
-module.exports = { gptModelFor, teamAgentSpec, startQwen, stopQwen, QWEN, runAgent, probe, killTree, ClaudeStream, containment, terminalSpec, buildInvocation, llamaExe, llamaArgs };
+module.exports = { gptModelFor, teamAgentSpec, projectTestSpec, startQwen, stopQwen, QWEN, runAgent, probe, killTree, ClaudeStream, containment, terminalSpec, buildInvocation, llamaExe, llamaArgs };

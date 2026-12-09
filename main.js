@@ -27,7 +27,7 @@ if (!gotLock && process.env.COUNCIL_HANDOVER) { // the old copy is closing; wait
 if (!gotLock) { app.quit(); process.exit(0); }
 delete process.env.COUNCIL_HANDOVER;
 
-let win, tray, store, council, terminals;
+let win, tray, store, council, terminals, team;
 let quitting = false;
 let trayHintShown = false;
 const ICON = path.join(__dirname, 'assets', 'icon.png');
@@ -186,7 +186,7 @@ app.whenReady().then(() => {
   const boss = new Boss(store);
   boss.on('ws', w => send('ws', w));
   boss.on('live', l => send('bossLive', l));
-  let team = null; // created after the terminals, below
+  team = null; // created after the terminals, below
   h('wsList', () => ({ list: boss.list(), active: store.data.activeWs || '' }));
   h('wsCreate', async (name, pick) => {
     let folder = '';
@@ -295,6 +295,7 @@ app.whenReady().then(() => {
 app.on('before-quit', () => {
   quitting = true;
   if (terminals) terminals.killAll();
+  if (team) team.shutdown();
   if (council) council.shutdown();
   else if (store) store.flush();
 });
