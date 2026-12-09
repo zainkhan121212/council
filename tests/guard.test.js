@@ -65,3 +65,15 @@ for (const [name, cmd, block, tool] of CASES) {
     assert.strictEqual(!!r, block, r ? `blocked: ${r}` : 'allowed');
   });
 }
+
+test('each command gets the gate as its way to the internet, and only the command', () => {
+  const G = require('../src/guard.js'), url = 'http://ws1:x@127.0.0.1:5000';
+  Object.assign(process.env, { COUNCIL_SANDBOX_EXE: 'C:/codex.exe', COUNCIL_GATE: JSON.stringify({ npm_config_proxy: url, BAD: "x'; calc" }) });
+  try {
+    const bash = G.wrapCommand('Bash', 'npm install');
+    assert.strictEqual(Buffer.from(/printf %s (\S+)/.exec(bash)[1], 'base64').toString(), `export npm_config_proxy='${url}'\nnpm install`);
+    assert.match(bash, /network_access=false/, 'said openly: your own Codex settings may have it on');
+    const ps = G.wrapCommand('PowerShell', 'npm install');
+    assert.strictEqual(Buffer.from(/-EncodedCommand (\S+)/.exec(ps)[1], 'base64').toString('utf16le'), `$env:npm_config_proxy='${url}'\nnpm install`);
+  } finally { delete process.env.COUNCIL_SANDBOX_EXE; delete process.env.COUNCIL_GATE; }
+});

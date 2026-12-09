@@ -5,6 +5,7 @@ const { spawn, execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { sites } = require('./gate');
 
 const APPDATA = process.env.APPDATA || '';
 const NPM_ROOT = path.join(APPDATA, 'npm', 'node_modules');
@@ -100,6 +101,7 @@ function containment(settings) {
     gpt: 'sandbox',
     claude: !settings.builderCommands ? 'no-commands'
       : !want ? 'guard' : sbx && gitBash() ? 'sandbox' : 'no-sandbox',
+    net: !settings.builderNetwork || (!openNet(settings) && !(gate && gate.port)) ? 'off' : openNet(settings) ? 'open' : 'packages',
   };
 }
 
@@ -109,26 +111,46 @@ function cacheEnv() {
   const base = path.join(os.tmpdir(), 'council-cache');
   return {
     npm_config_cache: path.join(base, 'npm'),
+    // Your own newer npm lives in AppData\npm, which the sandbox cannot open: in PowerShell every "npm" would
+    // fail. With another place for global packages, npm uses the copy that came with Node.
+    npm_config_prefix: path.join(base, 'npm-global'),
     PIP_CACHE_DIR: path.join(base, 'pip'),
     YARN_CACHE_FOLDER: path.join(base, 'yarn'),
   };
 }
 
+// ---------- Internet for agents' commands ----------
+// Commands in the sandbox have no direct internet. With "builderNetwork" they get the gate (gate.js),
+// which lets only package sites through. "*" in the extra sites gives them the whole internet.
+let gate = null;
+const useGate = g => { gate = g; };
+const openNet = settings => !!settings.builderNetwork && sites(settings.builderSites).includes('*');
+const gateEnv = (settings, label) => gate && settings.builderNetwork && !openNet(settings) ? gate.env(label) : {};
+// For Codex's own commands only (Codex itself must still reach ChatGPT).
+function codexNet(settings, label) {
+  const env = Object.entries(gateEnv(settings, label)).map(([k, v]) => `${k}='${v}'`).join(',');
+  return ['-c', `sandbox_workspace_write.network_access=${openNet(settings)}`, ...(env ? ['-c', `shell_environment_policy.set={${env}}`] : [])];
+}
+// For Claude's commands: guard.js puts each one in the sandbox with these.
+const guardEnv = (settings, label) => ({ COUNCIL_SANDBOX_EXE: sandboxExe(settings), COUNCIL_SANDBOX_NET: openNet(settings) ? '1' : '0',
+  COUNCIL_GATE: JSON.stringify(gateEnv(settings, label)), COUNCIL_BASH: gitBash(), COUNCIL_PWSH: pwshExe() });
+
 /**
- * How to run a project's own "npm test": { cmd, args, opts }, or { error } when it may not run.
+ * How to run a project's own "npm test" (or `command`, e.g. the install before it): { cmd, args, opts }, or { error } when it may not run.
  * The team's agents wrote those tests, so they run inside the same Windows sandbox as the agents'
  * commands (write only inside `dir` and the temp folder). If the sandbox is wanted but missing,
  * nothing runs (fail safe); only turning it off in Settings runs the tests without it.
  */
-function projectTestSpec(dir, settings) {
+function projectTestSpec(dir, settings, label, command = 'npm test') {
   const opts = { cwd: dir, windowsHide: true, env: { ...process.env, ...cacheEnv(), npm_config_update_notifier: 'false' } };
-  if (settings.claudeSandbox === false) return { cmd: process.platform === 'win32' ? 'npm.cmd' : 'npm', args: ['test'], opts: { ...opts, shell: true } };
+  if (settings.claudeSandbox === false) return { cmd: command, args: [], opts: { ...opts, shell: true } };
   const exe = sandboxExe(settings);
+  Object.assign(opts.env, gateEnv(settings, label));
   if (!exe) return { error: 'The Windows sandbox (from Codex) was not found, so Council did not run the project\'s tests. Install Codex: npm install -g @openai/codex' };
   const args = ['sandbox', '-c', 'sandbox_mode=workspace-write',
     '-c', `sandbox_workspace_write.writable_roots=${JSON.stringify([fwd(dir)])}`,
-    '-c', `sandbox_workspace_write.network_access=${!!settings.builderNetwork}`,
-    '--', 'cmd.exe', '/d', '/s', '/c', 'npm test'];
+    '-c', `sandbox_workspace_write.network_access=${openNet(settings)}`,
+    '--', 'cmd.exe', '/d', '/s', '/c', command];
   return { cmd: exe, args, opts };
 }
 
@@ -196,7 +218,7 @@ function buildInvocation(who, mode, settings, opts = {}) {
     args.push('--sandbox', mode === 'build' ? 'workspace-write' : 'read-only');
     // Nobody can answer an approval question in exec mode: never ask, just stay inside the sandbox.
     args.push('-c', 'approval_policy="never"');
-    if (mode === 'build' && settings.builderNetwork) args.push('-c', 'sandbox_workspace_write.network_access=true');
+    if (mode === 'build') args.push(...codexNet(settings, opts.label));
     // How hard GPT thinks. Planning, critiques, votes and reviews rarely need the top level,
     // and "xhigh" burns through the Codex usage limit fast. Blank = the user's Codex default.
     const effort = opts.effort || effortFor(mode, settings);
@@ -313,12 +335,7 @@ function runAgent({ who, prompt, cwd, mode = 'think', settings, opts = {}, onDat
     }
     const env = { ...process.env, ...cacheEnv(), COUNCIL_WORKTREE: cwd };
     if (who !== 'gpt' && mode === 'build' && containment(settings).claude === 'sandbox') {
-      Object.assign(env, {
-        COUNCIL_SANDBOX_EXE: sandboxExe(settings),
-        COUNCIL_SANDBOX_NET: settings.builderNetwork ? '1' : '0',
-        COUNCIL_BASH: gitBash(),
-        COUNCIL_PWSH: pwshExe(),
-      });
+      Object.assign(env, guardEnv(settings, opts.label));
     }
     let child;
     try {
@@ -470,7 +487,7 @@ function teamAgentSpec(agent, settings, prompt, opts = {}) {
       '--allowedTools', 'Read', 'Glob', 'Grep', 'Write', 'Edit',
       ...(cmds ? ['Bash(npm test:*)', 'Bash(npm run:*)', 'Bash(node:*)', 'Bash(npx:*)', 'PowerShell'] : []),
       '--disallowedTools', ...GIT_DENY, '--settings', guardSettingsFile(), prompt);
-    r.env = cmds && wantSandbox ? { COUNCIL_SANDBOX_EXE: sbx, COUNCIL_SANDBOX_NET: settings.builderNetwork ? '1' : '0', COUNCIL_BASH: bash, COUNCIL_PWSH: pwshExe() } : {};
+    r.env = cmds && wantSandbox ? guardEnv(settings, opts.label) : {};
     if (settings.builderCommands && !cmds) r.note = 'The Windows sandbox (from Codex) was not found, so this Claude agent may edit files but not run commands.';
     return r;
   }
@@ -480,7 +497,7 @@ function teamAgentSpec(agent, settings, prompt, opts = {}) {
     const r = terminalSpec('codex', settings, { lean: true });
     if (r.error) return r;
     r.args.push('--sandbox', 'workspace-write', '--ask-for-approval', 'on-request');
-    if (settings.builderNetwork) r.args.push('-c', 'sandbox_workspace_write.network_access=true');
+    r.args.push(...codexNet(settings, opts.label));
     if (agent === 'local') {
       // Qwen on this PC through llama-server, driven by Codex so it can read, edit and run tests.
       r.args.push('-c', 'model_provider=qwen', '-c', 'model_providers.qwen.name="Qwen (this PC)"',
@@ -549,4 +566,4 @@ async function startQwenNow(settings) {
 }
 function stopQwen() { if (llamaProc) { killTree(llamaProc); llamaProc = null; } }
 
-module.exports = { gptModelFor, teamAgentSpec, projectTestSpec, startQwen, stopQwen, QWEN, runAgent, probe, killTree, ClaudeStream, containment, terminalSpec, buildInvocation, llamaExe, llamaArgs };
+module.exports = { cacheEnv, gptModelFor, teamAgentSpec, projectTestSpec, useGate, startQwen, stopQwen, QWEN, runAgent, probe, killTree, ClaudeStream, containment, terminalSpec, buildInvocation, llamaExe, llamaArgs };

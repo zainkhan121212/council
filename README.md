@@ -14,7 +14,7 @@ and a local model on your graphics card. There are no API keys and no extra bill
 3. **Check the plan** on the right. Change the agent for any part (Opus, Sonnet, GPT or local Qwen), then **Approve**.
 4. **The team builds.** Each part runs in its own git worktree and branch, in a visible tab, in the right order. Hard parts go to the strongest models, easy parts to Sonnet or Qwen. If GPT is near its quota, its parts go to Claude.
 5. **Council merges** the finished parts, runs `npm test` (inside the sandbox), and **one reviewer** (GPT, or Opus as a fallback) checks the whole change: what was built, **Must fix**, **Small notes**, and a verdict.
-6. **You decide**: Merge into your branch, **Redo** a part (same or another agent), or **Merge anyway**. If your project changed while the team worked, Council first tests both together in a throwaway folder.
+6. **You decide**: Merge into your branch, **Redo** a part (same or another agent), or **Merge anyway**. If your project changed while the team worked, Council first tests both together in a throwaway folder, also for **Merge anyway**.
 
 A watchdog reminds an agent that goes quiet and stops it if it stays stuck; its files are kept so Redo can continue from them.
 An agent waiting for your approval is never typed into: its tab blinks and Windows notifies you.
@@ -58,9 +58,11 @@ The agents use their own CLIs with **your** subscriptions; there are no API keys
   1. blocks risky commands up front with a clear reason: git push/checkout/merge/reset, global installs, publishing, registry or system changes, admin rights, download-and-run, and paths outside the folder;
   2. runs every allowed command **inside the same Codex Windows sandbox**, so even tricks like `node -e "write ../file"` are stopped by Windows itself.
 - Thinking steps (proposals, critiques, votes, reviews) are read-only for both AIs.
+- **Internet:** commands in the sandbox have no direct connection. They reach only package sites (npm, yarn, pip, nodejs.org) through a small gate in Council (`src/gate.js`). You can add sites in Settings.
+- **Your sign-ins:** your Claude, ChatGPT and Council sign-ins and chats are hidden from commands in the sandbox (`src/private.js`, a Windows permission on those files). Other personal files can still be read, but not changed.
 - npm/pip caches are moved to the temp folder so installs work inside the sandbox.
 
-The Agents panel shows the current lock status. Without Codex installed, Claude builders fall back to the guard only.
+The Agents panel shows the current lock status. Without Codex installed, Claude builders can edit files but not run commands.
 
 ## Closing the app
 
@@ -78,7 +80,9 @@ Closing the window keeps Council running in the **system tray**, and tasks keep 
 | Max debate rounds | rounds before you break the tie |
 | Ask me before building | pause after the vote for your OK (recommended) |
 | Builders can run commands | npm, tests, etc., inside their own task folder |
-| Builders can use the internet | needed for `npm install` |
+| Builders can use the internet | needed for `npm install`; package sites only |
+| Other sites builders may reach | for example `github.com`; `*` = the whole internet |
+| Hide my AI sign-ins and chats from builders | recommended; off removes the Windows permission again |
 | Lock Claude builders in the Windows sandbox | recommended; needs Codex installed |
 | Team agents at once | how many team agents may work at the same time (1–6, default 3) |
 | Max AI calls per task | safety cap, so a runaway debate can't drain your usage (default 25) |

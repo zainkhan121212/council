@@ -2,7 +2,9 @@ const { app, BrowserWindow, ipcMain, dialog, shell, Tray, Menu, nativeImage } = 
 const path = require('path');
 const { Store } = require('./src/store');
 const { Council } = require('./src/council');
-const { probe, containment } = require('./src/agents');
+const { probe, containment, useGate } = require('./src/agents');
+const { Gate } = require('./src/gate');
+const { Private, privatePlaces } = require('./src/private');
 const g = require('./src/git');
 const { Terminals } = require('./src/terminals');
 
@@ -27,7 +29,7 @@ if (!gotLock && process.env.COUNCIL_HANDOVER) { // the old copy is closing; wait
 if (!gotLock) { app.quit(); process.exit(0); }
 delete process.env.COUNCIL_HANDOVER;
 
-let win, tray, store, council, terminals, team;
+let win, tray, store, council, terminals, team, gate, hidden;
 let quitting = false;
 let trayHintShown = false;
 const ICON = path.join(__dirname, 'assets', 'icon.png');
@@ -156,6 +158,8 @@ app.on('second-instance', async (_e, _argv, _cwd, other) => {
 app.whenReady().then(() => {
   app.setAppUserModelId('com.council.desktop');
   store = new Store(app.getPath('userData'));
+  hidden = new Private(privatePlaces(app.getPath('userData')));
+  hidden.apply(store.data.settings.hidePrivate !== false).catch(() => {});
   council = new Council(store);
   council.on('task', t => { send('task', t); refreshTray(); });
   council.on('log', l => send('log', l));
@@ -163,7 +167,7 @@ app.whenReady().then(() => {
 
   const h = (ch, fn) => ipcMain.handle(ch, async (_e, ...a) => fn(...a));
   h('state', () => ({ settings: store.data.settings, project: store.data.project, tasks: store.data.tasks }));
-  h('probe', () => ({ ...probe(store.data.settings), containment: containment(store.data.settings) }));
+  h('probe', () => ({ ...probe(store.data.settings), containment: { ...containment(store.data.settings), hidden: hidden.hidden } }));
   h('projectStatus', () => store.data.project ? g.status(store.data.project) : null);
   h('pickProject', async () => {
     const r = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] });
@@ -172,7 +176,7 @@ app.whenReady().then(() => {
     return store.data.project;
   });
   h('initGit', () => { g.init(store.data.project); return g.status(store.data.project); });
-  h('saveSettings', s => { Object.assign(store.data.settings, s); store.save(); applyLoginItem(); return store.data.settings; });
+  h('saveSettings', async s => { Object.assign(store.data.settings, s); store.save(); applyLoginItem(); gate.recheck(); await hidden.apply(store.data.settings.hidePrivate !== false); return store.data.settings; });
   h('newTask', text => council.createTask(text));
   for (const a of ['approveBuild', 'acceptLeadPlan', 'extraRound', 'merge', 'reject', 'cancel', 'retry', 'resume', 'fixClash', 'remove']) {
     h(a, id => council[a](id));
@@ -185,6 +189,13 @@ app.whenReady().then(() => {
   const { Boss } = require('./src/boss');
   const boss = new Boss(store);
   boss.on('ws', w => send('ws', w));
+  // Agents' commands reach the internet only through the gate, and only package sites (see gate.js).
+  gate = new Gate({ on: () => store.data.settings.builderNetwork, extra: () => store.data.settings.builderSites, onBlocked: (id, host) => {
+    const w = boss.ws(id);
+    if (w) boss.say(w, 'system', `Blocked: a command of an agent tried to reach "${host}". Agents may only reach package sites (npm, pip). If you know and trust this site, add it in Settings under "Other sites builders may reach".`);
+  } });
+  useGate(gate);
+  gate.start();
   boss.on('live', l => send('bossLive', l));
   team = null; // created after the terminals, below
   h('wsList', () => ({ list: boss.list(), active: store.data.activeWs || '' }));
@@ -296,6 +307,8 @@ app.on('before-quit', () => {
   quitting = true;
   if (terminals) terminals.killAll();
   if (team) team.shutdown();
+  if (gate) gate.stop();
+  if (hidden) hidden.stop();
   if (council) council.shutdown();
   else if (store) store.flush();
 });

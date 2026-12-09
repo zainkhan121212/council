@@ -463,6 +463,22 @@ test('main changed but there are no tests: Council asks first', OPTS, async () =
     assert.strictEqual(s.head(), main);
   }
   assert.ok((await s.team.mergeToBase(s.w.id, true)).ok);
+  assert.match(s.notes.at(-1), /not tested together/);
+  s.end();
+});
+
+test('you accept an untested mix, but your project changes again: Council asks again', OPTS, async () => {
+  const s = await finished({ tests: false });
+  s.commit('other.txt', 'mine\n');
+  assert.ok((await s.team.mergeToBase(s.w.id)).needForce);
+  const newer = s.commit('third.txt', 'newer\n');
+  assert.ok((await s.team.mergeToBase(s.w.id, true)).needForce, 'a newer mix was never shown to you');
+  assert.strictEqual(s.head(), newer);
+  // ... and when it changes in the very moment of merging, nothing is merged
+  const g = require('../src/git.js'), real = g.merge;
+  g.merge = (...a) => { g.merge = real; s.commit('fourth.txt', 'x\n'); return real(...a); };
+  try { assert.match((await s.team.mergeToBase(s.w.id, true)).error || '', /changed again/); } finally { g.merge = real; }
+  assert.ok(!fs.existsSync(path.join(s.w.folder, 'use-a.js')));
   s.end();
 });
 
@@ -525,5 +541,162 @@ test('removing the project during the test before the merge leaves both sides as
   assert.ok((await m).error);
   assert.strictEqual(git(run.dir, ['rev-parse', 'HEAD']).trim(), reviewed);
   assert.strictEqual(s.head(), main);
+  s.end();
+});
+
+// ---------- 0.6.13: "Merge anyway" also tests the mix ----------
+// A team whose tests fail (it needs fix.txt), and then your project changes.
+async function failing() {
+  const s = setup({ start: false }), d = s.w.folder;
+  fs.writeFileSync(path.join(d, 't.js'), 'if (!require("fs").existsSync("fix.txt")) throw new Error("fix.txt is missing");\n');
+  fs.writeFileSync(path.join(d, 'package.json'), TEST_PKG);
+  git(d, ['add', '-A']); git(d, ['commit', '-qm', 'tests']);
+  s.team.start(s.w.id);
+  await until(() => s.p.status === 'working', 5000);
+  s.finish();
+  assert.ok(await until(() => done(s), 30000));
+  assert.deepStrictEqual(s.w.plan.output.problems, ['the tests fail']);
+  s.commit = (f, text) => { fs.writeFileSync(path.join(d, f), text); git(d, ['add', '-A']); git(d, ['commit', '-qm', f]); return git(d, ['rev-parse', 'HEAD']).trim(); };
+  return s;
+}
+test('Merge anyway, your project changed, the tests still fail: Council says so and asks again', OPTS, async () => {
+  const s = await failing(), main = s.commit('other.txt', 'x\n');
+  const r = await s.team.mergeToBase(s.w.id, true);
+  assert.ok(r.needForce && /fail together with your newest changes/.test(r.error), r.error);
+  assert.strictEqual(git(s.w.folder, ['rev-parse', 'HEAD']).trim(), main, 'not merged yet');
+  assert.strictEqual(s.w.plan.output.problems.length, 1, 'the old test problem is replaced, not repeated');
+  assert.ok((await s.team.mergeToBase(s.w.id, true)).ok, 'merged when you insist');
+  s.end();
+});
+test('Merge anyway, and your own change fixed the tests: merged and shown as passing', OPTS, async () => {
+  const s = await failing();
+  s.commit('fix.txt', 'x\n');
+  assert.ok((await s.team.mergeToBase(s.w.id, true)).ok);
+  assert.strictEqual(s.w.plan.output.tests.ok, true);
+  assert.ok(s.w.plan.output.ready && !s.w.plan.output.mergedAnyway, 'nothing was wrong in the end');
+  execFileSync(process.execPath, ['t.js'], { cwd: s.w.folder });
+  s.end();
+});
+test('Merge anyway without changes in your project merges at once', OPTS, async () => {
+  const s = await failing();
+  assert.ok((await s.team.mergeToBase(s.w.id, true)).ok);
+  s.end();
+});
+
+// ---------- 0.6.13: found by a run with real agents ----------
+// A team whose agent adds a package. The package is a file inside the project, so nothing is downloaded.
+async function withPackage(settings = {}) {
+  const s = setup({ start: false }), d = s.w.folder;
+  Object.assign(s.team.settings, settings);
+  const dep = fs.mkdtempSync(path.join(os.tmpdir(), 'council-dep-')); dirs.push(dep);
+  fs.writeFileSync(path.join(dep, 'package.json'), '{"name":"tiny-dep","version":"1.0.0"}');
+  fs.writeFileSync(path.join(dep, 'index.js'), 'module.exports = 42;\n');
+  execFileSync('npm pack --silent', { cwd: dep, shell: true });
+  fs.writeFileSync(path.join(d, 't.js'), 'const f = require("fs").existsSync("use.js"); if (f && require("./use") !== 42) throw new Error("wrong");\n');
+  fs.writeFileSync(path.join(d, 'package.json'), TEST_PKG);
+  fs.writeFileSync(path.join(d, '.gitignore'), 'node_modules\n');
+  git(d, ['add', '-A']); git(d, ['commit', '-qm', 'tests']);
+  s.team.start(s.w.id);
+  await until(() => s.p.status === 'working', 5000);
+  fs.copyFileSync(path.join(dep, 'tiny-dep-1.0.0.tgz'), path.join(s.p.dir, 'tiny-dep.tgz'));
+  execFileSync('npm install ./tiny-dep.tgz --no-audit --no-fund', { cwd: s.p.dir, shell: true, stdio: 'ignore' });
+  fs.writeFileSync(path.join(s.p.dir, 'use.js'), 'module.exports = require("tiny-dep");\n');
+  s.finish();
+  assert.ok(await until(() => done(s), 90000));
+  return s;
+}
+for (const [name, settings] of [['', {}], [' (in the real sandbox)', { claudeSandbox: true }]]) {
+  const no = settings.claudeSandbox && agents.projectTestSpec(os.tmpdir(), { ...SETTINGS, ...settings }).error;
+  test(`an agent added a package: it is installed before the final tests and before merging${name}`, { timeout: 180000, skip: no || false }, async () => {
+    const s = await withPackage(settings), d = s.w.folder, o = s.w.plan.output;
+    assert.ok(o.tests.ok, o.tests.tail);
+    assert.strictEqual(git(s.w.plan.run.dir, ['status', '--porcelain']).trim(), '', 'installing changed no project file');
+    fs.writeFileSync(path.join(d, 'other.txt'), 'x\n'); git(d, ['add', '-A']); git(d, ['commit', '-qm', 'mine']);
+    const r = await s.team.mergeToBase(s.w.id);
+    assert.ok(r.ok, `${r.error} ${s.w.plan.output.tests.tail}`);
+    assert.match(s.notes.at(-1), /run "npm install"/);
+    s.end();
+  });
+}
+test('packages your project already has are not installed again; a stop during the install starts no tests', OPTS, async () => {
+  const s = setup({ start: false }), d = s.w.folder, ran = [];
+  let ci = { ok: true, tail: '' };
+  s.team.npm = async (_r, _l, c) => { ran.push(c.split(' ')[1]); return c.startsWith('npm ci') ? ci : { ok: true, tail: '' }; };
+  const pkg = deps => fs.writeFileSync(path.join(d, 'package.json'), JSON.stringify({ scripts: { test: 'x' }, dependencies: deps }));
+  const sub = path.join(d, '.council', 'worktrees', 'x'); fs.mkdirSync(sub, { recursive: true });
+  const go = async f => { ran.length = 0; fs.copyFileSync(path.join(d, 'package.json'), path.join(sub, 'package.json')); await s.team.runTests({ id: 'r', dir: sub }, '', f); return ran.join(); };
+  pkg({}); assert.strictEqual(await go(), 'test');
+  pkg({ '@a/b': '1' }); assert.strictEqual(await go(), 'install,test');
+  fs.writeFileSync(path.join(sub, 'package-lock.json'), '{}');
+  assert.strictEqual(await go(), 'ci,test');
+  assert.strictEqual(await go(() => false), 'ci');
+  ci = { ok: false, tail: 'npm error code EUSAGE' }; assert.strictEqual(await go(), 'ci,install,test', 'the lock file does not match');
+  ci = { ok: false, tail: 'npm error code EINTEGRITY' }; assert.strictEqual(await go(), 'ci,test', 'another failure is not covered up');
+  fs.mkdirSync(path.join(d, 'node_modules', '@a', 'b'), { recursive: true });
+  assert.strictEqual(await go(), 'test');
+  s.end();
+});
+test('the team changed its packages and they cannot be installed: needs work, even if the old tests pass', OPTS, async () => {
+  const s = setup({ start: false }), d = s.w.folder;
+  fs.writeFileSync(path.join(d, 't.js'), ''); fs.writeFileSync(path.join(d, 'package.json'), TEST_PKG);
+  git(d, ['add', '-A']); git(d, ['commit', '-qm', 'tests']);
+  s.team.start(s.w.id);
+  await until(() => s.p.status === 'working', 5000);
+  fs.writeFileSync(path.join(s.p.dir, 'package.json'), JSON.stringify({ ...JSON.parse(TEST_PKG), dependencies: { nothere: 'file:./nothere.tgz' } }));
+  s.finish();
+  assert.ok(await until(() => done(s), 40000));
+  assert.strictEqual(s.w.plan.run.status, 'needswork');
+  assert.match(s.w.plan.output.tests.tail, /could not install/);
+  s.end();
+});
+test('your newer project fixes the tests but changes again while merging: nothing is merged or called ready', OPTS, async () => {
+  const s = await failing(), g = require('../src/git.js'), real = g.merge;
+  s.commit('fix.txt', 'x\n');
+  g.merge = (...a) => { g.merge = real; s.commit('more.txt', 'x\n'); return real(...a); };
+  try { assert.match((await s.team.mergeToBase(s.w.id, true)).error, /changed again/); } finally { g.merge = real; }
+  assert.strictEqual(s.w.plan.run.status, 'needswork');
+  assert.deepStrictEqual(s.w.plan.output.problems, ['the tests fail']);
+  assert.ok(!s.w.plan.output.ready && !s.w.plan.output.tests.ok);
+  s.end();
+});
+test('the reviewer and later agents know what you wrote in Redo', OPTS, async () => {
+  const asked = [];
+  const s = setup({ review: async (_w, _who, ask) => { asked.push(ask); return '2. Must fix: none\nVERDICT: READY'; } });
+  await until(() => s.p.status === 'working', 5000); s.finish();
+  assert.ok(await until(() => done(s), 30000));
+  assert.ok(!/LATER the user/.test(asked[0]));
+  assert.ok(s.team.redo(s.w.id, 'p1', '', 'use blue, not red').ok);
+  await until(() => s.p.status === 'working', 5000); s.finish(); fs.writeFileSync(path.join(s.p.dir, 'd.txt'), 'x\n');
+  assert.ok(await until(() => done(s), 30000));
+  assert.match(asked.at(-1), /LATER the user changed this part.*use blue, not red/);
+  s.team.redo(s.w.id, 'p1', '', '');
+  await until(() => s.p.status === 'working', 5000);
+  s.team.stop(s.w.id); s.team.resume(s.w.id); // Council writes its own note now
+  await until(() => s.p.status === 'working', 5000);
+  assert.match(fs.readFileSync(path.join(s.p.dir, '.council', 'brief.md'), 'utf8'), /The user changed this part later[^\n]*\n- use blue, not red/);
+  s.end();
+});
+test('brief, Qwen only: how to write files in PowerShell', OPTS, async () => {
+  const s = setup();
+  await until(() => s.p.status === 'working', 5000);
+  const text = () => T.brief(s.w, s.w.plan, s.p);
+  assert.ok(!/here-string/.test(text()));
+  s.p.agent = 'local';
+  assert.match(text(), /\(@' \.\.\. '@\)\. In double quotes \(@" \.\.\. "@\) PowerShell removes things like \$5 or \$\{name\}\./);
+  s.end();
+});
+test('files put into .council by mistake are moved to their place, never over another file', OPTS, async () => {
+  const s = setup();
+  await until(() => s.p.status === 'working', 5000);
+  s.p.files = ['money.js', 'src/b.js', 'a.txt', '../up.js', 'done.md/x', 'not-made.js'];
+  const c = path.join(s.p.dir, '.council'); fs.mkdirSync(path.join(c, 'src'));
+  for (const f of ['money.js', 'src/b.js', 'a.txt']) fs.writeFileSync(path.join(c, f), `mine ${f}\n`);
+  s.finish();
+  assert.ok(await until(() => done(s), 30000));
+  const dir = s.w.plan.run.dir, read = f => fs.readFileSync(path.join(dir, f), 'utf8').trim();
+  assert.strictEqual(read('money.js'), 'mine money.js');
+  assert.strictEqual(read('src/b.js'), 'mine src/b.js');
+  assert.strictEqual(read('a.txt'), 'base', 'a file that was there stays');
+  assert.ok(s.notes.some(n => /had put money\.js, src\/b\.js into/.test(n)));
   s.end();
 });

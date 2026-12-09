@@ -3,6 +3,21 @@
 Each version has a git tag (`v0.6.10`, …) and, from 0.6.10 on, a GitHub Release with its installer.
 Versions 0.5.0 to 0.6.9 were never committed one by one; their work is in the 0.6.10 commit.
 
+## 0.6.13 (2026-12-10)
+
+Covers the open limits of 0.6.12, and what a first team run with real agents showed.
+
+- Agents' commands have no direct internet any more. With "Builders can use the internet" on they reach only package sites (npm, yarn, pip, nodejs.org) through a small gate in Council. Other sites can be added in Settings; `*` allows all. Council tells you once when it blocks a site.
+- Your Claude, ChatGPT and Council sign-ins and chats are hidden from sandboxed commands. This is a Windows permission on those files ("deny read" for the sandbox's two users). It stays until you switch "Hide my AI sign-ins and chats from builders" off, and it also applies to sandboxed commands of the ChatGPT app.
+- Merge anyway also tests the team's work together with your new commits. If the tests still fail, Council says so and asks again. An untested mix you accept is merged exactly as it was, or not at all.
+- If an agent added an npm package, Council installs the packages (inside the sandbox) before the final tests and before the test for merging. Before, those tests always failed. After merging it reminds you to run `npm install`.
+- The reviewer and later agents know the notes you wrote in Redo. Before, the reviewer could reject work because it followed your note.
+- Files an agent puts into Council's private folder `.council` by mistake are moved to their place. Before, they were lost although the agent said DONE.
+- Qwen is told how to write files in PowerShell without losing text such as `$5`.
+- npm works for GPT agents in PowerShell when a newer npm is installed for your Windows user.
+
+Known limits: agents' commands can still read other personal files (Documents, other drives). With the Windows sandbox switched off in Settings, Claude agents' commands are not limited by the gate or the hiding. Packages that download from other sites while installing need that site in Settings. A sign-in file that is renewed is hidden again after about a second. Agents started with `*` keep the whole internet until they finish.
+
 ## 0.6.12 (2026-12-10)
 
 Three safety fixes for team runs. Each problem was reproduced first.
@@ -14,7 +29,7 @@ Three safety fixes for team runs. Each problem was reproduced first.
 - Closing Council stops a running test. The cut-off test doesn't count as a result.
 - The sandbox is also found when Codex is not installed through npm (a `codex.exe` on PATH or set in Settings).
 
-Known limit: if the team's tests already failed and you choose Merge anyway, there is no extra test with your new commits.
+Known limit (fixed in 0.6.13): if the team's tests already failed and you choose Merge anyway, there is no extra test with your new commits.
 
 ## 0.6.11 (2026-12-09)
 

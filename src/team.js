@@ -79,23 +79,35 @@ Whole job: ${plan.summary || ''}
 ${p.goal || p.title}
 Difficulty: ${p.difficulty}
 Files you own (change only these, unless a tiny change elsewhere is unavoidable): ${p.files.join(', ') || 'choose sensible new files'}
-${p.after && p.after.length ? `Parts finished before yours (their code is already in this folder): ${p.after.map(id => (plan.parts.find(x => x.id === id) || {}).title || id).join(', ')}\n` : ''}${p.redoNote ? `\nNote from Council about this part:\n${p.redoNote}\n` : ''}
+${p.after && p.after.length ? `Parts finished before yours (their code is already in this folder): ${p.after.map(id => (plan.parts.find(x => x.id === id) || {}).title || id).join(', ')}\n` : ''}${(p.userNotes || []).length ? `\nThe user changed this part later. This wins over the text above:\n${p.userNotes.map(x => `- ${x}`).join('\n')}\n` : ''}${p.redoNote ? `\nNote from Council about this part:\n${p.redoNote}\n` : ''}
 Other parts (do NOT build them):
 ${others || '- none'}
 
 ## Rules
-- Work only inside this folder. Read only the files you need, and follow the existing style.
+- Work only inside this folder. Your files go into the folder itself, never into .council: that is only for the brief and done.md, and anything else in it is thrown away. Read only the files you need, and follow the existing style.
 - Keep it simple: make the smallest change that does the job. Reuse code the project already has; prefer the standard library over new packages.
 - No extra layers, options, or "for later" code nobody asked for. But do keep real input checks and error handling.
 - Add or update a few meaningful tests for your part and run them (for example: npm test). Fix failures in your own files.
   If "Your part" says no tests, or to leave tests or other files alone, follow that instead: your part's own instructions win over these general rules.
-- Do not run git commands. Council commits your work for you.
+${p.agent === 'local' ? `- Writing a file with PowerShell: put the text in a single-quoted here-string (@' ... '@). In double quotes (@" ... "@) PowerShell removes things like $5 or \${name}. To change a file, overwrite it; do not delete it first.
+` : ''}- Do not run git commands. Council commits your work for you.
 - Do not ask questions unless you are truly blocked. Make sensible choices and mention them in done.md.
 
 ## When you are finished
 Create the file .council/done.md. First line: DONE (or FAILED: <reason> if you could not finish).
 Then 3 to 6 short lines: what you changed, which files, and the test result.
 `;
+}
+
+// Small models sometimes write their files next to the brief, in .council, which is never saved.
+// The files this part should make are moved to their place, if nothing is there yet.
+function outOfCouncil(p) {
+  const root = path.join(p.dir, '.council');
+  return p.files.filter(f => {
+    const from = path.resolve(root, f), to = path.resolve(p.dir, f);
+    if (!from.startsWith(root + path.sep) || to === root || to.startsWith(root + path.sep) || fs.existsSync(to)) return false;
+    try { if (!fs.lstatSync(from).isFile()) return false; fs.mkdirSync(path.dirname(to), { recursive: true }); fs.renameSync(from, to); return true; } catch { return false; }
+  });
 }
 
 let reviewSeq = 0; // numbers each final review (see finish)
@@ -167,6 +179,34 @@ const testProblem = t => !t || t.ok ? [] : [t.notRun ? 'the tests could not run 
 function approved(o) {
   const real = (o && o.reviews || []).filter(r => !r.failed);
   return !!(o && o.ready) && real.length > 0 && real.every(r => verdict(r.text) === 'ready') && (!o.tests || o.tests.ok);
+}
+
+// ---------- packages (npm) ----------
+// "npm ci" installs exactly what the lock file says and changes no file of the project; the other one is for
+// projects without a (matching) lock file.
+const FLAGS = '--no-audit --no-fund --prefer-offline';
+const CI = `npm ci ${FLAGS}`, INSTALL = `npm install --no-package-lock ${FLAGS}`;
+const LOCKS = ['package-lock.json', 'npm-shrinkwrap.json'];
+const packageJson = dir => { try { const p = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')); return p && typeof p === 'object' ? p : null; } catch { return null; } };
+const needs = pkg => ({ ...(pkg && pkg.devDependencies), ...(pkg && pkg.dependencies) });
+/** The packages (and their exact versions) a commit asks for, as one text to compare. */
+function packagesAt(dir, commit) {
+  const r = gitTry(dir, ['show', `${commit}:package.json`]);
+  let list = {}; try { list = r.code === 0 ? needs(JSON.parse(r.out)) : {}; } catch {}
+  return JSON.stringify([Object.entries(list).sort(), LOCKS.map(f => gitTry(dir, ['rev-parse', '-q', '--verify', `${commit}:${f}`]).out)]);
+}
+/** Does this folder need packages that your project's own node_modules (found by Node in a parent folder) can't give?
+ *  'changed': the team changed them. 'missing': your project does not have them installed. '': no. */
+function newPackages(run) {
+  const names = Object.keys(needs(packageJson(run.dir)));
+  if (!names.length) return '';
+  if (run.baseCommit && packagesAt(run.dir, 'HEAD') !== packagesAt(run.dir, run.baseCommit)) return 'changed';
+  return names.some(name => {
+    for (let d = run.dir; ; d = path.dirname(d)) {
+      if (fs.existsSync(path.join(d, 'node_modules', name))) return false;
+      if (d === path.dirname(d)) return true;
+    }
+  }) ? 'missing' : '';
 }
 
 class Team extends EventEmitter {
@@ -345,13 +385,13 @@ class Team extends EventEmitter {
       }
       if (!q.ok) throw new Error(q.error);
     }
-    const spec = teamAgentSpec(p.agent, this.settings, START_PROMPT, { hard: p.difficulty === 'hard' });
+    const spec = teamAgentSpec(p.agent, this.settings, START_PROMPT, { hard: p.difficulty === 'hard', label: w.id });
     if (spec.error) throw new Error(spec.error);
     if (spec.note) this.note(w, spec.note);
     const tab = `team-${w.id}-${p.id}-${(p.tries = (p.tries || 0) + 1)}`;
     const title = `${MODEL[p.agent].split(' (')[0].replace('Claude ', '')} · ${p.title}`.slice(0, 44);
     const r = this.terminals.create({ id: tab, kind: KIND[p.agent], cwd: dir, cols: 120, rows: 34, spec,
-      env: { ...(spec.env || {}), COUNCIL_WORKTREE: dir, npm_config_cache: path.join(dir, '.council', 'npm-cache'), npm_config_update_notifier: 'false' },
+      env: { ...agentsMod.cacheEnv(), ...(spec.env || {}), COUNCIL_WORKTREE: dir, npm_config_cache: path.join(dir, '.council', 'npm-cache'), npm_config_update_notifier: 'false' },
       meta: { ws: w.id, part: p.id, title, model: CLAUDE_MODEL[p.agent] || '' } }, this.settings);
     if (!r.ok) throw new Error(r.error);
     const rec = this.terminals.get(tab);
@@ -477,6 +517,8 @@ class Team extends EventEmitter {
       return this.tick(w);
     }
     try {
+      const moved = outOfCouncil(p);
+      if (moved.length) this.note(w, `${MODEL[p.agent]} had put ${moved.join(', ')} into Council's private folder by mistake. Council moved ${moved.length > 1 ? 'them' : 'it'} to the right place.`);
       g.commitAll(p.dir, `Team part ${p.id}: ${p.title} (${MODEL[p.agent]})`);
       await this.serial(plan.run.id, () => this.mergePart(w, plan, p));
       if (!this.owns(w, plan, p)) return;
@@ -518,7 +560,7 @@ class Team extends EventEmitter {
     const fixer = p.agent === 'local' ? 'sonnet' : p.agent;
     this.note(w, `"${p.title}" clashes with earlier parts in ${files.join(', ')}. ${MODEL[fixer]} is combining both versions…`);
     try {
-      await agentsMod.runAgent({ who: fixer === 'gpt' && !this.boss.gptAvailable() ? 'sonnet' : fixer, mode: 'build', cwd: run.dir, settings: this.settings,
+      await agentsMod.runAgent({ who: fixer === 'gpt' && !this.boss.gptAvailable() ? 'sonnet' : fixer, mode: 'build', cwd: run.dir, settings: this.settings, opts: { label: w.id },
         onSpawn: child => this.fixers.set(run.id, child),
         prompt: `This folder is a git merge in progress. These files have clash markers (<<<<<<< ======= >>>>>>>): ${files.join(', ')}.\nKeep the work of BOTH sides: part "${p.title}" and the parts merged before it. Remove every clash marker, keep the code working, and run the tests if there are any. Do not run git commands.` });
       gone();
@@ -535,10 +577,27 @@ class Team extends EventEmitter {
 
   // npm test without freezing Council: runs in the background, inside the sandbox (see projectTestSpec),
   // stopped by "Stop team" or after 5 minutes. No "npm test" in the project: undefined.
-  runTests(run) {
-    let pkg = null; try { pkg = JSON.parse(fs.readFileSync(path.join(run.dir, 'package.json'), 'utf8')); } catch {}
-    if (!pkg || !pkg.scripts || !pkg.scripts.test) return Promise.resolve(undefined);
-    const spec = agentsMod.projectTestSpec(run.dir, this.settings);
+  // The folder can use the packages of your project; if the team needs others, they are installed first.
+  // go(): false once it was stopped.
+  async runTests(run, label, go = () => true) {
+    const pkg = packageJson(run.dir);
+    if (!pkg || !pkg.scripts || !pkg.scripts.test) return undefined;
+    let failed = '';
+    const why = newPackages(run);
+    if (why) {
+      const lock = LOCKS.some(f => fs.existsSync(path.join(run.dir, f)));
+      let i = await this.npm(run, label, lock ? CI : INSTALL);
+      if (lock && !i.ok && go() && /EUSAGE|can only install packages when/i.test(i.tail)) i = await this.npm(run, label, INSTALL); // the lock file does not match
+      if (i.notRun) return i;
+      if (!go()) return { ok: false, tail: 'Stopped.' };
+      if (!i.ok) failed = `Council could not install the project's packages first:\n${i.tail.slice(-1200)}\n\n`;
+      if (failed && why === 'changed') return { ok: false, tail: failed.trim() }; // tests with the old packages would prove nothing
+    }
+    const t = await this.npm(run, label, 'npm test');
+    return t.ok || !failed ? t : { ...t, tail: failed + t.tail };
+  }
+  npm(run, label, command) {
+    const spec = agentsMod.projectTestSpec(run.dir, this.settings, label, command);
     if (spec.error) return Promise.resolve({ ok: false, notRun: true, tail: spec.error });
     return new Promise(resolve => {
       let out = '', done = false, timedOut = false;
@@ -552,7 +611,7 @@ class Team extends EventEmitter {
       child.stdout.on('data', d => keep(d.toString()));
       child.stderr.on('data', d => keep(d.toString()));
       child.on('error', e => end({ ok: false, tail: String(e.message || e) }));
-      child.on('close', code => end({ ok: code === 0 && !timedOut, tail: (timedOut ? 'Tests took longer than 5 minutes and were stopped.\n' : '') + out.split('\n').slice(-25).join('\n') }));
+      child.on('close', code => end({ ok: code === 0 && !timedOut, tail: (timedOut ? `"${command.split(' -')[0]}" took longer than 5 minutes and was stopped.\n` : '') + out.split('\n').slice(-25).join('\n') }));
     });
   }
 
@@ -572,7 +631,7 @@ class Team extends EventEmitter {
     this.note(w, 'All parts are merged. Running the tests and reviewing the whole result…');
     const out = { parts: plan.parts.map(p => ({ title: p.title, agent: p.agent, model: MODEL[p.agent], summary: p.summary })) };
     out.files = gitTry(run.dir, [...GITX, 'diff', '--stat', `${run.baseCommit}..HEAD`]).out;
-    out.tests = await this.runTests(run);
+    out.tests = await this.runTests(run, w.id, live);
     if (!live()) return;
     const { diff, left } = this.reviewDiff(run);
     out.diffCut = left;
@@ -588,7 +647,7 @@ Write for the user in short, plain, simple English:
 End with exactly one line: "VERDICT: READY" when "Must fix" is none, otherwise "VERDICT: NEEDS WORK". Write nothing after it.
 
 Parts (judge "Must fix" against what each part was asked to do):
-${plan.parts.map(p => `- ${p.title} by ${MODEL[p.agent]}: ${String(p.goal || '').slice(0, 400)}`).join('\n')}
+${plan.parts.map(p => `- ${p.title} by ${MODEL[p.agent]}: ${String(p.goal || '').slice(0, 400)}${(p.userNotes || []).length ? `\n  LATER the user changed this part. This wins over the task above: ${p.userNotes.join(' / ').slice(-1500)}` : ''}`).join('\n')}
 ${out.tests ? `\nTest output (end):\n${out.tests.tail}\n` : ''}
 Diff${left.length ? ` (CUT SHORT: these changed files are not shown below; open them if they matter: ${left.join(', ')})` : ''}:
 ${diff}`;
@@ -649,17 +708,17 @@ ${diff}`;
   // tested. So Council makes that mix in a throwaway folder and tests it there: your project and the
   // team's folder stay as they are. Returns { sha, tests } (tests: undefined without "npm test") or { stopped }.
   checkDir(run) { return `${run.dir}-check`; }
-  async combine(w, plan, base) {
+  async combine(w, plan, base, head) {
     const run = plan.run, dir = this.checkDir(run);
     const n = gitTry(w.folder, ['rev-list', '--count', `${run.branch}..${base}`]).out;
     run.status = 'checking';
     this.note(w, `"${run.baseBranch}" has ${n} new commit${n === '1' ? '' : 's'} since the team started. Council tests both together before merging…`);
     try {
       g.removeWorktree(w.folder, dir, '', false); // left over from a crash
-      git(w.folder, ['worktree', 'add', '--detach', dir, run.branch]);
+      git(w.folder, ['worktree', 'add', '--detach', dir, head]);
       git(dir, ['merge', '--no-ff', '-m', `Bring in the newest "${run.baseBranch}"`, base]);
       const sha = git(dir, ['rev-parse', 'HEAD']);
-      const tests = await this.runTests({ id: run.id, dir });
+      const tests = await this.runTests({ id: run.id, dir, baseCommit: run.baseCommit }, w.id, () => !this.cancelled.has(run.id) && this.here(w, plan));
       return this.cancelled.delete(run.id) || !this.here(w, plan) ? { stopped: true } : { sha, tests };
     } finally {
       run.status = plan.output.ready ? 'ready' : 'needswork';
@@ -695,44 +754,57 @@ ${diff}`;
     if (o.ready && !approved(o)) { this.unapprove(plan); this.save(w); }
     if (!o.ready && !force) return { error: `This result needs work: ${(o.problems || ['it was not approved']).join(' and ')}.`, needForce: true, problems: o.problems || [] };
     const wt = { branch: run.branch, baseBranch: run.baseBranch, baseCommit: run.baseCommit };
+    let before = '', tested = null, untested = null;
     try {
       g.checkMerge(w.folder, wt);
       const base = git(w.folder, ['rev-parse', '--verify', `refs/heads/${run.baseBranch}`]);
       const has = gitTry(w.folder, ['merge-base', '--is-ancestor', base, head]).code === 0;
       let exact = has ? head : ''; // the commit that was tested with everything in your project
-      // You already accepted failing tests, or that this mix cannot be tested: no (second) test run.
-      const accepted = force && ((o.tests && !o.tests.ok) || o.unchecked === base);
-      if (!has && !accepted) {
-        const c = await this.combine(w, plan, base);
+      // You were told about exactly this mix and want it anyway: then you get that one, nothing newer.
+      const u = o.unchecked, accepted = force && u && u.base === base && u.head === head && gitTry(w.folder, ['cat-file', '-e', `${u.sha}^{commit}`]).code === 0;
+      if (!has && accepted) { exact = u.sha; if (u.notRun) untested = u; }
+      if (!exact) {
+        const c = await this.combine(w, plan, base, head);
         if (c.stopped) {
           if (this.here(w, plan)) this.note(w, 'The test before merging was stopped. Nothing was merged.');
           return { error: 'The test was stopped. Nothing was merged.' };
         }
         if (!c.tests || c.tests.notRun) {
-          o.unchecked = base;
+          o.unchecked = { base, head, sha: c.sha, notRun: true, tests: c.tests };
           const why = c.tests ? testProblem(c.tests)[0] : 'this project has no "npm test"';
           return { error: `"${run.baseBranch}" changed after the team started, and ${why}, so Council could not check that both work together.`, needForce: true };
         }
-        o.tests = c.tests;
+        const problems = (o.problems || []).filter(x => !/^the tests (fail|could not run)/.test(x)); // this test run is the newest word
         if (!c.tests.ok) {
+          Object.assign(o, { tests: c.tests, problems });
           const why = `the tests fail together with your newest changes in "${run.baseBranch}"`;
           this.adopt(plan, base, c.sha);
+          o.unchecked = { base, head, sha: c.sha };
           o.ready = false; run.status = 'needswork';
-          o.problems = [...(o.problems || []), why];
+          o.problems.push(why);
           this.note(w, `Not merged: ${why}. Your project is unchanged. The Output tab shows the test output. "Redo" on a part lets an agent fix it: it gets that output.`);
           if (this.store.flush) this.store.flush(); // git and the saved data must agree, even after a crash
-          return { error: `${why}. Your project is unchanged. See the Output tab.` };
+          return { error: `${why}. Your project is unchanged. See the Output tab.`, needForce: !!force }; // you chose "anyway" before this was known: ask again
         }
-        exact = c.sha;
+        exact = c.sha; tested = { tests: c.tests, problems };
       }
-      // With `exact`, your project gets precisely the tested files, or nothing if it changed meanwhile.
-      g.merge(w.folder, exact ? { ...wt, branch: exact } : wt, `Merge team: ${plan.summary}`, exact && base);
+      before = packagesAt(w.folder, base);
+      // Your project gets precisely these files, or nothing if it changed meanwhile.
+      g.merge(w.folder, { ...wt, branch: exact }, `Merge team: ${plan.summary}`, base);
     } catch (e) { return { error: e.message }; }
     finally { if (this.here(w, plan)) this.save(w); }
-    run.status = 'merged'; plan.status = 'done'; run.mergedAt = Date.now(); if (!o.ready) o.mergedAnyway = true;
+    // Only now is it true for your project:
+    if (tested) {
+      Object.assign(o, tested);
+      if (!o.ready && !o.problems.length && approved({ ...o, ready: true })) o.ready = true; // only the tests were wrong, and your newer project fixed that
+    }
+    if (untested && untested.tests) o.tests = untested.tests;
+    run.status = 'merged'; plan.status = 'done'; run.mergedAt = Date.now();
+    o.mergedAnyway = !o.ready ? 'although it needed work' : untested ? 'not tested together with your newest changes' : '';
     g.removeWorktree(w.folder, run.dir, run.branch, true);
     for (const p of plan.parts) if (p.branch) gitTry(w.folder, ['branch', '-D', p.branch]);
-    this.note(w, `Merged into "${run.baseBranch}"${o.ready ? '' : ' (you chose to merge although it needed work)'}. Done.`);
+    const pk = packagesAt(w.folder, `refs/heads/${run.baseBranch}`) === before ? '' : ' The packages of your project changed: run "npm install" in it before you use it.';
+    this.note(w, `Merged into "${run.baseBranch}"${o.mergedAnyway ? ` (you chose this: ${o.mergedAnyway})` : ''}. Done.${pk}`);
     return { ok: true };
   }
 
@@ -761,7 +833,8 @@ ${diff}`;
     if (agent && MODEL[agent]) p.agent = agent;
     // The next agent learns why it is needed: your note, what the last agent reported, and failing tests.
     const o = plan.output;
-    p.redoNote = [note || '', ...(!note || p.status === 'failed' ? [p.summary, p.error] : []),
+    if (note) p.userNotes = [...(p.userNotes || []), String(note)]; // the reviewer and later agents must know them too
+    p.redoNote = [...(!note || p.status === 'failed' ? [p.summary, p.error] : []),
       o && o.tests && !o.tests.ok && !o.tests.notRun ? `The tests of the whole project failed. End of their output:\n${o.tests.tail.slice(-3000)}` : ''].filter(Boolean).join('\n\n');
     Object.assign(p, { status: 'waiting', model: MODEL[p.agent], summary: '', error: '', keepWork: keep, remerge: false });
     if (plan.output) { plan.output = null; this.send('team:output', { ws: w.id }); } // the old review no longer fits
@@ -835,4 +908,4 @@ ${diff}`;
   }
 }
 
-module.exports = { Team, MODEL, verdict, doneState };
+module.exports = { brief, Team, MODEL, verdict, doneState };

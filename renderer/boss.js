@@ -359,7 +359,7 @@
       ${run.status === 'ready' ? `<div class="row"><button id="outMerge" class="primary">Merge into ${esc(run.baseBranch || 'main')}</button></div>`
         : run.status === 'needswork' ? `<div class="note bad">Not ready: ${esc((o.problems || []).join(' and ') || 'it was not approved')}. Use "Redo" on a part in the plan card, or merge anyway.</div><div class="row"><button id="outMerge" class="ghost warn">Merge anyway</button></div>`
         : run.status === 'checking' ? '<div class="note">Your project changed since the team started. Council is testing both together before merging…</div>'
-        : run.status === 'merged' ? `<div class="note">Merged${o.mergedAnyway ? ' (although it needed work)' : ''}.</div>` : ''}
+        : run.status === 'merged' ? `<div class="note">Merged${o.mergedAnyway ? ` (${esc(o.mergedAnyway === true ? 'although it needed work' : o.mergedAnyway)})` : ''}.</div>` : ''}
       ${o.reviews.map(r => `<section class="review"><h3>${esc(r.by)}</h3><div>${md(r.text)}</div></section>`).join('')}
       ${o.diffCut && o.diffCut.length ? `<div class="note">The change was too big to send whole. The reviewer saw these files only by name (it could open them): ${esc(o.diffCut.join(', '))}</div>` : ''}
       ${o.tests ? `<section><h3>Tests: <span class="${o.tests.ok ? 'ok' : 'bad'}">${o.tests.notRun ? 'not run' : o.tests.ok ? 'pass' : 'fail'}</span></h3><pre>${esc(o.tests.tail)}</pre></section>` : '<section><h3>Tests</h3><div class="note">This project has no "npm test".</div></section>'}

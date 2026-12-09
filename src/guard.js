@@ -177,20 +177,27 @@ function sandboxArgs(quote) {
   const root = (process.env.COUNCIL_WORKTREE || process.cwd()).replace(/\\/g, '/');
   const args = ['sandbox', '-c', 'sandbox_mode=workspace-write',
     '-c', quote(`sandbox_workspace_write.writable_roots=['${root}']`)]; // TOML literal string: no " needed
-  if (process.env.COUNCIL_SANDBOX_NET === '1') args.push('-c', 'sandbox_workspace_write.network_access=true');
+  // Always said, also when off: your own Codex settings may have it on.
+  args.push('-c', `sandbox_workspace_write.network_access=${process.env.COUNCIL_SANDBOX_NET === '1'}`);
   return args;
+}
+
+// The command's only way to the internet (see gate.js), set for the command itself: Claude must not use it.
+function gateVars() {
+  let v = {}; try { v = JSON.parse(process.env.COUNCIL_GATE || '{}'); } catch {}
+  return Object.entries(v).filter(([k, x]) => /^\w+$/.test(k) && !/['\r\n]/.test(x));
 }
 
 function wrapCommand(tool, cmd) {
   const exe = (process.env.COUNCIL_SANDBOX_EXE || '').replace(/\\/g, '/');
   if (!exe) return null;
   if (tool === 'Bash') {
-    const b64 = Buffer.from(cmd, 'utf8').toString('base64');
+    const b64 = Buffer.from(gateVars().map(([k, v]) => `export ${k}='${v}'\n`).join('') + cmd, 'utf8').toString('base64');
     const bash = (process.env.COUNCIL_BASH || 'bash').replace(/\\/g, '/');
     const dq = s => `"${s.replace(/(["\\$`])/g, '\\$1')}"`;
     return [`"${exe}"`, ...sandboxArgs(dq), '--', `"${bash}"`, '-c', `'eval "$(printf %s ${b64} | base64 -d)"'`].join(' ');
   }
-  const enc = Buffer.from(cmd, 'utf16le').toString('base64');
+  const enc = Buffer.from(gateVars().map(([k, v]) => `$env:${k}='${v}'\n`).join('') + cmd, 'utf16le').toString('base64');
   const ps = (process.env.COUNCIL_PWSH || 'powershell.exe').replace(/\\/g, '/');
   const dq = s => `"${s.replace(/(["`$])/g, '`$1')}"`;
   return ['&', `"${exe}"`, ...sandboxArgs(dq), '--', `"${ps}"`, '-NoProfile', '-NonInteractive', '-EncodedCommand', enc].join(' ');

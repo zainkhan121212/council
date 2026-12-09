@@ -15,7 +15,9 @@ const DEFAULT_SETTINGS = {
   maxRounds: 3,            // debate rounds before asking you to break the tie
   approveBeforeBuild: true, // pause for your OK before an agent writes code
   builderCommands: true,   // builders may run commands (npm install, tests) in their own folder
-  builderNetwork: true,    // builders may use the internet (needed for npm install)
+  builderNetwork: true,    // builders' commands may reach package sites (needed for npm install)
+  builderSites: '',        // more sites builders' commands may reach, e.g. "github.com"; "*" = the whole internet
+  hidePrivate: true,       // hide your Claude, ChatGPT and Council sign-ins and chats from builders' commands
   claudeSandbox: true,     // run Claude builders' commands inside Codex's Windows sandbox
   maxCallsPerTask: 25,     // safety limit on AI calls per task, to protect your usage
   keepInTray: true,        // closing the window keeps Council (and running tasks) going in the tray
@@ -48,7 +50,7 @@ function cleanPart(p, i) {
   return { ...p, id: str(p.id) || `p${i + 1}`, title: str(p.title) || `Part ${i + 1}`,
     agent: AGENT_IDS.includes(p.agent) ? p.agent : 'sonnet', difficulty: str(p.difficulty) || 'medium',
     goal: str(p.goal), why: opt(p.why), files: strs(p.files), after: strs(p.after),
-    status: opt(p.status), summary: opt(p.summary), error: opt(p.error), model: opt(p.model), redoNote: opt(p.redoNote),
+    status: opt(p.status), summary: opt(p.summary), error: opt(p.error), model: opt(p.model), redoNote: opt(p.redoNote), userNotes: strs(p.userNotes),
     dir: opt(p.dir), branch: opt(p.branch), tab: opt(p.tab), startedAt: time(p.startedAt) };
 }
 function cleanRun(r) {

@@ -112,8 +112,10 @@ function lockRow(c) {
     'no-sandbox': ['warn', 'Claude builders may edit files but not run commands: the Windows sandbox (comes with Codex) was not found'],
     'no-commands': ['ok', 'Claude builders can edit files but not run commands'],
   }[c.claude] || ['warn', 'Claude builders: lock status unknown'];
-  return `<div class="agent lock"><span class="dot ${claude[0]}"></span><span class="note">${claude[1]}</span></div>
-    <div class="agent lock"><span class="dot ok"></span><span class="note">GPT builders are locked to their task folder</span></div>`;
+  const net = c.claude === 'guard' ? ['warn', 'With the sandbox off, Claude builders can reach the whole internet'] : { packages: ['ok', 'Their commands can only reach package sites'], off: ['ok', 'Their commands have no internet'], open: ['warn', 'Their commands can reach the whole internet (Settings)'] }[c.net];
+  const own = c.claude === 'guard' ? ['warn', 'With the sandbox off, Claude builders can open your AI sign-ins'] : c.hidden === false ? ['warn', 'Your AI sign-ins are not hidden from their commands'] : c.hidden ? ['ok', 'Your AI sign-ins are hidden from them'] : null;
+  return [claude, ['ok', 'GPT builders are locked to their task folder'], net, own].filter(Boolean)
+    .map(([dot, text]) => `<div class="agent lock"><span class="dot ${dot}"></span><span class="note">${text}</span></div>`).join('');
 }
 
 function renderList() {
@@ -252,7 +254,9 @@ const FIELDS = [
   ['maxRounds', 'Most debate rounds before you decide', '3'],
   ['approveBeforeBuild', 'Ask me before building', 'true / false'],
   ['builderCommands', 'Builders can run commands (npm, tests)', 'true / false'],
-  ['builderNetwork', 'Builders can use the internet (npm install)', 'true / false'],
+  ['builderNetwork', 'Builders can download packages (npm, pip)', 'true / false'],
+  ['builderSites', 'Other sites builders may reach', 'blank = package sites only; e.g. github.com (* = the whole internet, for agents started while it is set)'],
+  ['hidePrivate', 'Hide my AI sign-ins and chats from builders', 'true / false'],
   ['claudeSandbox', 'Lock Claude builders in the Windows sandbox', 'true / false'],
   ['leanTabs', 'AI tabs start without your own MCP servers and Codex plugins (saves tokens)', 'true / false'],
   ['keepInTray', 'Keep running in the tray when the window closes', 'true / false'],
@@ -270,7 +274,7 @@ const FIELDS = [
   ['teamMax', 'Team agents working at the same time', '3 (1 to 6; more is faster but uses more tokens)'],
   ['updateDir', 'Update folder', 'where new Council-Setup files appear (blank = G:\council\dist)'],
 ];
-const BOOLS = ['approveBeforeBuild', 'builderCommands', 'builderNetwork', 'claudeSandbox', 'leanTabs', 'keepInTray', 'autoResume', 'startWithWindows'];
+const BOOLS = ['approveBeforeBuild', 'builderCommands', 'builderNetwork', 'hidePrivate', 'claudeSandbox', 'leanTabs', 'keepInTray', 'autoResume', 'startWithWindows'];
 function openSettings() {
   $('settingsForm').innerHTML = FIELDS.map(([k, label, ph]) => `
     <label>${label}<input data-k="${k}" value="${esc(state.settings[k])}" placeholder="${esc(ph)}"></label>`).join('');
