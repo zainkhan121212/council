@@ -20,14 +20,26 @@
         <div id="newMenu" class="menu hidden" role="menu"></div>
       </div>
       <div class="grow"></div>
+      <div id="gauge" class="gauge" tabindex="0" aria-label="Token use today"><svg id="gaugeSvg" viewBox="0 0 160 42"></svg><div id="gaugeTip" class="gaugetip hidden"></div></div>
+      <button id="updateBtn" class="update hidden" title="Install the newer Council and restart it"></button>
       <button id="paletteBtn" class="search" title="Command palette">Search or run a command <kbd>Ctrl Shift P</kbd></button>
     </header>
 
     <!-- Sidebar -->
     <aside id="side" class="side">
+      <section class="box projects">
+        <div class="label">Projects <button id="wsNewBtn" class="small" title="New project">New project</button></div>
+        <div id="wsNew" class="wsnew hidden">
+          <input id="wsNewName" placeholder="Project name, e.g. Video hiring platform">
+          <div class="row"><button id="wsNewPick" class="primary">Choose its folder…</button><button id="wsNewNoFolder" class="ghost">No folder yet</button></div>
+        </div>
+        <div id="wsList" class="wslist"></div>
+      </section>
+
       <section class="box">
-        <div class="label">Project</div>
+        <div class="label">Folder</div>
         <div id="projectPath" class="path">No folder chosen</div>
+        <input id="folderInput" class="pathin" placeholder="Paste or type a folder path, then Enter">
         <div class="row">
           <button id="pickBtn">Choose folder…</button>
           <button id="initBtn" class="hidden">Init git</button>
@@ -47,7 +59,7 @@
       </section>
 
       <section class="box">
-        <div class="label">Terminals</div>
+        <div class="label">Terminals <button id="bcToggle" class="small" title="Show or hide the bar that types one message into many terminals at once">Send to many</button></div>
         <div id="termList" class="termlist"></div>
       </section>
 
@@ -56,12 +68,28 @@
 
     <!-- Main -->
     <main id="main" class="main">
+      <div id="outputPane" class="pane hidden output-view"></div>
       <div id="councilPane" class="pane">
         <!-- Home: what you need, nothing else -->
-        <div id="empty" class="home">
-          <h1 id="homeTitle">No project open</h1>
-          <p id="homeSub" class="sub">Choose a folder on the left. Terminals work anywhere; council tasks need the folder to be a git repository.</p>
-
+        <div id="empty" class="home boss">
+          <section class="chatcol">
+            <h1 id="homeTitle">No project open</h1>
+            <p id="homeSub" class="sub">Choose a folder on the left. Terminals work anywhere; council tasks need the folder to be a git repository.</p>
+            <div id="bossThread" class="bthread" aria-live="polite"></div>
+            <div class="bcompose">
+              <textarea id="bossInput" placeholder="Tell the Boss what you want to build or change. Enter sends, Shift+Enter for a new line."></textarea>
+              <div class="bbtns">
+                <button id="bossSendBtn" class="primary">Send</button>
+                <button id="bossPlanBtn" title="Claude Opus reads the project and writes the team plan now (uses more tokens than chat)">Plan it</button>
+              </div>
+            </div>
+          </section>
+          <section class="mapcol">
+            <div class="maphead"><span>Team map</span><span id="mapHint" class="note">Scroll to zoom, drag to move, click an agent to open its tab</span></div>
+            <div id="mapWrap" class="mapwrap"><svg id="teamMap" xmlns="http://www.w3.org/2000/svg"></svg><div id="mapTip" class="maptip hidden"></div></div>
+            <div id="planCard" class="plancard"></div>
+          </section>
+          <details class="more"><summary>Quick start and recent tasks</summary>
           <div class="cols">
             <section>
               <h2>Start</h2>
@@ -83,6 +111,7 @@
               <li>You merge it, ask for rework, or reject it.</li>
             </ol>
           </section>
+          </details>
         </div>
 
         <div id="composer" class="hidden form-view">
@@ -118,7 +147,7 @@
       <!-- Terminal tabs -->
       <div id="termPane" class="pane hidden">
         <div id="termHosts" class="termhosts"></div>
-        <div class="broadcast">
+        <div id="bcBar" class="broadcast hidden">
           <span class="bclabel">Send to</span>
           <div id="bcTargets" class="bctargets"></div>
           <input id="bcInput" placeholder="Type once, send to every ticked terminal (Enter)">
@@ -144,5 +173,6 @@
   <script src="bg.js"></script>
   <script src="renderer.js"></script>
   <script src="tabs.js"></script>
+  <script src="boss.js"></script>
 </body>
 </html>

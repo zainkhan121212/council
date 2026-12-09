@@ -88,10 +88,13 @@ const pwshExe = () => once('pwsh', () => whereAll('pwsh').find(p => /\.exe$/i.te
 /** How each builder is contained right now (shown in the app). */
 function containment(settings) {
   const sbx = !!codexSandboxExe();
+  // Commands run in the Windows sandbox. If it is wanted but missing, commands are turned off
+  // (fail safe); only turning the sandbox off in Settings allows commands behind the guard alone.
+  const want = settings.claudeSandbox !== false;
   return {
     gpt: 'sandbox',
     claude: !settings.builderCommands ? 'no-commands'
-      : settings.claudeSandbox !== false && sbx && gitBash() ? 'sandbox' : 'guard',
+      : !want ? 'guard' : sbx && gitBash() ? 'sandbox' : 'no-sandbox',
   };
 }
 
@@ -130,6 +133,14 @@ function guardSettingsFile() {
 }
 
 const READ_TOOLS = ['Read', 'Glob', 'Grep'];
+// Council's agents never need your own MCP servers or Codex plugins (browser, desktop control...).
+// Loading them costs tens of thousands of tokens per step, so Council's runs leave them out.
+const CLAUDE_LEAN = ['--strict-mcp-config'];
+// Lean Codex: no plugins/apps (their skills list cost ~3.5k tokens on EVERY step), no skills
+// catalog and no sub-agent text. "-c plugins={}" alone did not do it: Codex merges tables
+// instead of replacing them. File edits, shell, tests and the sandbox are not affected.
+const CODEX_LEAN = ['-c', 'mcp_servers={}', '-c', 'plugins={}', '--disable', 'plugins', '--disable', 'apps',
+  '-c', 'skills.include_instructions=false', '-c', 'agents.enabled=false', '--disable', 'multi_agent_v2'];
 const GIT_DENY = ['Bash(git push:*)', 'Bash(git reset --hard:*)', 'Bash(git checkout:*)', 'Bash(git switch:*)',
   'Bash(git merge:*)', 'Bash(git rebase:*)', 'Bash(git branch -D:*)', 'Bash(git worktree:*)'];
 
@@ -139,39 +150,58 @@ function effortFor(mode, settings) {
   return EFFORTS.includes(v) ? v : '';
 }
 
-function buildInvocation(who, mode, settings) {
+// Which GPT model and thinking level for a job. Normal building uses the cheaper go-to model;
+// the strong model is kept for hard parts and the final review, so the quota lasts longer.
+function gptModelFor(kind, settings) {
+  const strong = settings.codexStrongModel || settings.codexModel || '';
+  const pick = v => { v = String(v || '').trim().toLowerCase(); return EFFORTS.includes(v) ? v : ''; };
+  if (kind === 'hard') return { model: strong, effort: pick(settings.gptEffortHard) || 'high' };
+  if (kind === 'review') return { model: strong, effort: pick(settings.gptEffortHard) || 'high' };
+  return { model: settings.codexModel || '', effort: kind === 'build' ? pick(settings.gptEffortBuild) : pick(settings.gptEffortThink) };
+}
+
+// opts (optional): { tools: [...] (think mode; [] = no tools), maxTurns, system (replaces Claude Code's
+// own long system prompt: much cheaper for plain chat), model + effort (GPT) }
+function buildInvocation(who, mode, settings, opts = {}) {
   if (who === 'gpt') {
     const spec = resolveCodex(settings);
     if (!spec) return null;
-    const args = ['exec', '--skip-git-repo-check'];
-    if (settings.codexModel) args.push('-m', settings.codexModel);
+    const args = ['exec', '--skip-git-repo-check', ...CODEX_LEAN];
+    const gm = opts.model || settings.codexModel;
+    if (gm) args.push('-m', gm);
     // Codex has a real OS sandbox: read-only for thinking, write-only-inside-the-folder for building.
     args.push('--sandbox', mode === 'build' ? 'workspace-write' : 'read-only');
+    // Nobody can answer an approval question in exec mode: never ask, just stay inside the sandbox.
+    args.push('-c', 'approval_policy="never"');
     if (mode === 'build' && settings.builderNetwork) args.push('-c', 'sandbox_workspace_write.network_access=true');
     // How hard GPT thinks. Planning, critiques, votes and reviews rarely need the top level,
     // and "xhigh" burns through the Codex usage limit fast. Blank = the user's Codex default.
-    const effort = effortFor(mode, settings);
+    const effort = opts.effort || effortFor(mode, settings);
     if (effort) args.push('-c', `model_reasoning_effort="${effort}"`);
     args.push('-'); // read the prompt from stdin
     return { ...spec, args: [...spec.pre, ...args] };
   }
   const spec = resolveClaude(settings);
   if (!spec) return null;
-  const model = who === 'sonnet' ? settings.sonnetModel : settings.opusModel;
+  const model = who === 'haiku' ? (settings.haikuModel || 'haiku') : who === 'sonnet' ? (settings.sonnetModel || 'sonnet') : (settings.opusModel || 'opus');
   // --restricted: file tools confined to the working folder, user/project settings ignored,
   // no command tools unless named in --tools. --permission-prompts none: anything that would
   // need a human's approval is denied automatically.
   const args = ['-p', '--model', model, '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
-    '--restricted', '--permission-prompts', 'none'];
+    '--restricted', '--permission-prompts', 'none', ...CLAUDE_LEAN];
   if (mode === 'build') {
     const tools = [...READ_TOOLS, 'Write', 'Edit'];
-    if (settings.builderCommands) tools.push('Bash', 'PowerShell');
+    const lock = containment(settings).claude;
+    const cmds = lock === 'sandbox' || lock === 'guard';
+    if (cmds) tools.push('Bash', 'PowerShell');
     args.push('--tools', tools.join(','), '--permission-mode', 'acceptEdits');
-    if (settings.builderCommands) args.push('--allowedTools', 'Bash', 'PowerShell', '--disallowedTools', ...GIT_DENY);
+    if (cmds) args.push('--allowedTools', 'Bash', 'PowerShell', '--disallowedTools', ...GIT_DENY);
     args.push('--settings', guardSettingsFile()); // the guard checks every command and edit
   } else {
-    args.push('--tools', READ_TOOLS.join(','));
+    args.push('--tools', (Array.isArray(opts.tools) ? opts.tools : READ_TOOLS).join(','), '--no-session-persistence');
+    if (opts.system) args.push('--system-prompt', opts.system);
   }
+  if (opts.maxTurns) args.push('--max-turns', String(opts.maxTurns));
   return { ...spec, args: [...spec.pre, ...args] };
 }
 
@@ -249,10 +279,10 @@ function claudeUsage(r) {
  * opts: { who: 'opus'|'sonnet'|'gpt', prompt, cwd, mode: 'think'|'build',
  *         settings, onData(chunk), onSpawn(child) }
  */
-function runAgent({ who, prompt, cwd, mode = 'think', settings, onData = () => {}, onSpawn = () => {} }) {
+function runAgent({ who, prompt, cwd, mode = 'think', settings, opts = {}, onData = () => {}, onSpawn = () => {} }) {
   return new Promise((resolve, reject) => {
     let inv;
-    try { inv = buildInvocation(who, mode, settings); } catch (e) { return reject(e); }
+    try { inv = buildInvocation(who, mode, settings, opts); } catch (e) { return reject(e); }
     if (!inv) {
       return reject(new Error(who === 'gpt'
         ? 'Codex CLI not found. Install it with: npm install -g @openai/codex  then run: codex login'
@@ -269,7 +299,10 @@ function runAgent({ who, prompt, cwd, mode = 'think', settings, onData = () => {
     }
     let child;
     try {
-      child = spawn(inv.cmd, inv.args, { cwd, shell: inv.shell, windowsHide: true, env });
+      // A .cmd/.bat CLI runs through cmd.exe, which glues the arguments together: quote each one
+      // ourselves so empty ones (--tools "") and ones with spaces survive.
+      const args = inv.shell ? inv.args.map(a => /^[\w.:\/=,@+-]+$/.test(a) ? a : `"${String(a).replace(/"/g, '""')}"`) : inv.args;
+      child = spawn(inv.cmd, args, { cwd, shell: inv.shell, windowsHide: true, env });
     } catch (e) { return reject(e); }
     onSpawn(child);
     const stream = who === 'gpt' ? null : new ClaudeStream(onData);
@@ -328,24 +361,55 @@ function probe(settings) {
   };
 }
 
+// llama.cpp (runs a .gguf model file directly). Light settings: whole model on the
+// graphics card, a 16k memory window with a compressed (q8_0) cache, one request at a time.
+function llamaExe(name, settings) {
+  const dirs = [(settings.llamaDir || '').trim(), 'G:\\council-tools\\llama',
+    path.join(process.env.USERPROFILE || '', '.council', 'llama')].filter(Boolean);
+  for (const d of dirs) { const p = path.join(d, name + '.exe'); if (fs.existsSync(p)) return p; }
+  return whereAll(name).find(p => /\.exe$/i.test(p)) || '';
+}
+function llamaArgs(settings) {
+  const ctx = String(parseInt(settings.localContext, 10) || 16384);
+  const threads = String(Math.max(2, Math.min(8, Math.floor((require('os').cpus().length || 4) / 2))));
+  return ['-ngl', '99', '-c', ctx, '-fa', 'on', '-ctk', 'q8_0', '-ctv', 'q8_0', '-t', threads];
+}
+
 /**
  * How to start an interactive terminal tab of each kind.
  * Returns { file, args } for node-pty, or { error } with a friendly fix.
  */
-function terminalSpec(kind, settings) {
+function terminalSpec(kind, settings, opts = {}) {
+  // opts.resume: continue this folder's last conversation (Claude --continue, Codex resume --last)
   const fromSpec = s => ({ file: s.shell ? 'cmd.exe' : (s.cmd === 'node' ? (whereAll('node').find(p => /\.exe$/i.test(p)) || 'node.exe') : s.cmd),
     args: s.shell ? ['/d', '/c', s.cmd.replace(/^"|"$/g, '')] : [...s.pre] });
   if (kind === 'claude') {
     const s = resolveClaude(settings);
-    return s ? fromSpec(s) : { error: 'Claude Code CLI not found. Set its path in Settings.' };
+    if (!s) return { error: 'Claude Code CLI not found. Set its path in Settings.' };
+    const r = fromSpec(s);
+    if (opts.model) r.args.push('--model', opts.model === 'sonnet' ? (settings.sonnetModel || 'sonnet') : (settings.opusModel || 'opus'));
+    if (opts.lean ?? settings.leanTabs !== false) r.args.push(...CLAUDE_LEAN);
+    if (opts.resume) r.args.push('--continue');
+    return r;
   }
   if (kind === 'codex') {
     const s = resolveCodex(settings);
-    return s ? fromSpec(s) : { error: 'Codex CLI not installed. Run: npm install -g @openai/codex  then: codex login' };
+    if (!s) return { error: 'Codex CLI not installed. Run: npm install -g @openai/codex  then: codex login' };
+    const r = fromSpec(s);
+    if (opts.resume) r.args.push('resume', '--last');
+    if (opts.lean ?? settings.leanTabs !== false) r.args.push(...CODEX_LEAN);
+    return r;
   }
   if (kind === 'local') {
     const lms = (settings.localCmd || '').trim();
     if (lms) return { file: 'pwsh.exe', args: ['-NoLogo', '-Command', lms] };
+    const gguf = (settings.localModel || '').trim().replace(/^"|"$/g, '');
+    if (/\.gguf$/i.test(gguf)) {
+      if (!fs.existsSync(gguf)) return { error: `Model file not found: ${gguf}` };
+      const cli = llamaExe('llama-cli', settings);
+      if (!cli) return { error: 'llama.cpp not found. Set "llama.cpp folder" in Settings (the folder that holds llama-cli.exe).' };
+      return { file: cli, args: ['-m', gguf, ...llamaArgs(settings)] }; // llama-cli chats by default
+    }
     const exe = whereAll('lms').find(p => /\.exe$/i.test(p)) ||
       [path.join(process.env.USERPROFILE || '', '.lmstudio', 'bin', 'lms.exe')].find(p => fs.existsSync(p));
     if (exe) return { file: exe, args: ['chat', ...(settings.localModel ? [settings.localModel] : [])] };
@@ -360,4 +424,106 @@ function terminalSpec(kind, settings) {
   return { file: pwshExe(), args: ['-NoLogo'] };
 }
 
-module.exports = { runAgent, probe, killTree, ClaudeStream, containment, terminalSpec, buildInvocation };
+// ---------- Team agents: interactive, visible in a tab, started by Council with a job brief ----------
+// They work in their own git worktree. Edits are allowed; the guard keeps them inside the folder;
+// anything else (commands outside the allow list, network, other folders) asks you in the tab.
+const QWEN = { port: 8089, alias: 'qwen3.5-9b' };
+// The window llama-server is started with for agents (they need room for their tool list).
+const qwenCtx = settings => Math.max(32768, parseInt(settings.localContext, 10) || 0);
+function teamAgentSpec(agent, settings, prompt, opts = {}) {
+  if (agent === 'opus' || agent === 'sonnet') {
+    const s = resolveClaude(settings);
+    if (!s) return { error: 'Claude Code CLI not found. Set its path in Settings.' };
+    const r = terminalSpec('claude', settings, { model: agent, lean: true });
+    if (r.error) return r;
+    // The same lock as headless builders: --restricted keeps file tools in the folder (and skips
+    // your personal settings, which also saves ~25k tokens); commands run inside the Windows
+    // sandbox through the guard. If the sandbox is wanted but missing, commands are turned off.
+    const sbx = codexSandboxExe(), bash = gitBash();
+    const wantSandbox = settings.claudeSandbox !== false;
+    const cmds = !!settings.builderCommands && (!wantSandbox || !!(sbx && bash));
+    const tools = ['Read', 'Glob', 'Grep', 'Write', 'Edit', ...(cmds ? ['Bash', 'PowerShell'] : [])];
+    r.args.push('--restricted', '--tools', tools.join(','), '--permission-mode', 'acceptEdits',
+      '--allowedTools', 'Read', 'Glob', 'Grep', 'Write', 'Edit',
+      ...(cmds ? ['Bash(npm test:*)', 'Bash(npm run:*)', 'Bash(node:*)', 'Bash(npx:*)', 'PowerShell'] : []),
+      '--disallowedTools', ...GIT_DENY, '--settings', guardSettingsFile(), prompt);
+    r.env = cmds && wantSandbox ? { COUNCIL_SANDBOX_EXE: sbx, COUNCIL_SANDBOX_NET: settings.builderNetwork ? '1' : '0', COUNCIL_BASH: bash, COUNCIL_PWSH: pwshExe() } : {};
+    if (settings.builderCommands && !cmds) r.note = 'The Windows sandbox (from Codex) was not found, so this Claude agent may edit files but not run commands.';
+    return r;
+  }
+  if (agent === 'gpt' || agent === 'local') {
+    const s = resolveCodex(settings);
+    if (!s) return { error: 'Codex CLI not installed. Run: npm install -g @openai/codex  then: codex login' };
+    const r = terminalSpec('codex', settings, { lean: true });
+    if (r.error) return r;
+    r.args.push('--sandbox', 'workspace-write', '--ask-for-approval', 'on-request');
+    if (settings.builderNetwork) r.args.push('-c', 'sandbox_workspace_write.network_access=true');
+    if (agent === 'local') {
+      // Qwen on this PC through llama-server, driven by Codex so it can read, edit and run tests.
+      r.args.push('-c', 'model_provider=qwen', '-c', 'model_providers.qwen.name="Qwen (this PC)"',
+        '-c', `model_providers.qwen.base_url="http://127.0.0.1:${QWEN.port}/v1"`, '-c', 'model_providers.qwen.wire_api="responses"',
+        '-m', QWEN.alias, '-c', 'model_reasoning_effort="low"',
+        // Codex does not know a local model's window, so it never shortens the chat and llama-server
+        // rejects the request once it is full ("high demand" error). Tell it the size and compact early.
+        '-c', `model_context_window=${qwenCtx(settings)}`, '-c', `model_auto_compact_token_limit=${Math.floor(qwenCtx(settings) * 0.75)}`);
+    } else {
+      const gm = gptModelFor(opts.hard ? 'hard' : 'build', settings);
+      if (gm.model) r.args.push('-m', gm.model);
+      if (gm.effort) r.args.push('-c', `model_reasoning_effort="${gm.effort}"`);
+    }
+    r.args.push(prompt);
+    return r;
+  }
+  return { error: `Unknown agent: ${agent}` };
+}
+
+// llama-server for Qwen: started when a Qwen part runs, stopped when none is left.
+let llamaProc = null;
+function llamaTemplate() {
+  for (const p of [path.join(path.dirname(llamaExe('llama-server', {}) || ''), '..', 'qwen-agent.jinja'), 'G:\\council-tools\\qwen-agent.jinja']) {
+    try { if (fs.existsSync(p)) return p; } catch {}
+  }
+  return '';
+}
+async function qwenUp() {
+  try { const r = await fetch(`http://127.0.0.1:${QWEN.port}/health`); if (r.ok) return true; } catch {}
+  return false;
+}
+// Two Qwen parts starting at once share one start (never two servers).
+let qwenStarting = null;
+function startQwen(settings) {
+  if (!qwenStarting) qwenStarting = startQwenNow(settings).finally(() => { qwenStarting = null; });
+  return qwenStarting;
+}
+async function startQwenNow(settings) {
+  if (await qwenUp()) return { ok: true };
+  const exe = llamaExe('llama-server', settings);
+  const model = String(settings.localModel || '').replace(/^"|"$/g, '');
+  if (!exe) return { ok: false, error: 'llama-server.exe not found (Settings: llama.cpp folder).' };
+  if (!/\.gguf$/i.test(model)) return { ok: false, error: 'Set "Local model" in Settings to your .gguf file.' };
+  if (!fs.existsSync(model)) return { ok: false, error: `The local model file was not found: ${model} (Settings: Local model).` };
+  const ctx = qwenCtx(settings);
+  const args = ['-m', model, ...llamaArgs({ ...settings, localContext: ctx }), '--parallel', '1', '--host', '127.0.0.1',
+    '--port', String(QWEN.port), '--alias', QWEN.alias, '--jinja'];
+  const tpl = llamaTemplate(); if (tpl) args.push('--chat-template-file', tpl);
+  let failed = '', proc;
+  try { proc = spawn(exe, args, { windowsHide: true, stdio: 'ignore' }); }
+  catch (e) { return { ok: false, error: `Could not start llama-server (${exe}): ${e.message}` }; }
+  llamaProc = proc;
+  // A broken or blocked llama-server.exe reports an "error" event: answer with a clear message instead of crashing Council.
+  proc.on('error', e => { failed = `Could not start llama-server (${exe}): ${e.message}`; if (llamaProc === proc) llamaProc = null; });
+  proc.on('exit', code => {
+    if (!failed) failed = `llama-server stopped right away (exit code ${code}). The model may not fit in graphics memory, or Qwen was stopped.`;
+    if (llamaProc === proc) llamaProc = null;
+  });
+  for (let i = 0; i < 60; i++) {
+    await new Promise(r => setTimeout(r, 1000));
+    if (failed) return { ok: false, error: failed };
+    if (await qwenUp()) return { ok: true };
+  }
+  killTree(proc);
+  return { ok: false, error: 'Qwen did not start within a minute.' };
+}
+function stopQwen() { if (llamaProc) { killTree(llamaProc); llamaProc = null; } }
+
+module.exports = { gptModelFor, teamAgentSpec, startQwen, stopQwen, QWEN, runAgent, probe, killTree, ClaudeStream, containment, terminalSpec, buildInvocation, llamaExe, llamaArgs };

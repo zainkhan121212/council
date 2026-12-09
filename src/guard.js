@@ -68,11 +68,77 @@ function tokens(cmd) {
 
 const CD_WORDS = /^(cd|pushd|set-location|sl|chdir)$/i;
 
-function checkCommand(cmd, cwd) {
-  for (const [re, why] of DENY) if (re.test(cmd)) return why;
+// "git -C . push", "git.exe push", "git --no-pager checkout", "C:/Git/cmd/git.exe" push ...
+// all mean "git push": drop the path, ".exe" and git's global options before checking.
+const GIT_GLOBAL = /(?:[\w.:\\/-]*[\\/])?\bgit(?:\.exe)?["']?((?:\s+(?:-[Cc]\s*(?:"[^"]*"|'[^']*'|\S+)|--(?:git-dir|work-tree|namespace|exec-path|config-env|super-prefix)(?:=\S+|\s+\S+)|--[a-z][\w-]*|-[pP]))*)(?=\s)/gi;
+const normGit = cmd => String(cmd).replace(GIT_GLOBAL, 'git');
+
+// Bash only. "cat > file <<'EOF'" writes the literal text that follows into a file; bash runs
+// nothing in it. Code in that text such as path.join(__dirname, '..') must not be judged as a
+// path, so such bodies are dropped before the path checks below. This is deliberately strict
+// (whitelist): it applies only when
+//   - every "<<" in the command is on a line that is exactly: cat|tee, plain words/paths and
+//     "> path" redirects, and one heredoc with a QUOTED end tag (unquoted <<EOF expands $(...)),
+//   - each body has its end tag, and
+//   - what is left (all lines outside the bodies) has no pipe, bracket, brace, backtick,
+//     substitution, process substitution, comment or line continuation: nothing that could
+//     feed the "file text" into a shell or hide a heredoc,
+//   - every line outside the bodies has balanced quotes (so no header sits inside a string),
+//   - nothing redefines what "cat"/"tee" means (alias, hash, PATH, functions, shopt...), and
+//   - the command has no CR, vertical tab or form feed (bash and JavaScript see those differently).
+// Otherwise nothing is dropped, and the command is checked exactly as before.
+// Known limit (same as before, and the same as the Write tool): a file written now can be run by
+// a later command; the Codex sandbox, not this text check, is what confines that.
+const ANY_HEREDOC = /(?<!<)<<(?!<)/g;
+const ARGS = String.raw`(?:[ \t]+(?:-a|>>?[ \t]*[\w./-]+|[\w./-]+))*`;
+const DATA_HEAD = new RegExp(String.raw`^[ \t]*(?:cat|tee)${ARGS}[ \t]+<<(-?)[ \t]*(['"])([A-Za-z_][\w.-]*)\2(?=[ \t]|$)${ARGS}[ \t]*$`);
+const REDEFINE = /\b(alias|unalias|hash|enable|shopt|function|builtin|command|eval|source|exec|declare|typeset|export|set|unset|trap|PATH|BASH_ENV|ENV|IFS|BASH_ALIASES|BASH_CMDS)\b/;
+// Shell quote state after reading a line, starting from state q ('' = not inside quotes).
+// Tracked across lines, the way bash reads them: '"' "  leaves a double-quoted string open
+// even though each quote character appears twice. (Backslashes are refused before this runs.)
+function quoteState(line, q) {
+  for (const c of line) {
+    if (q) { if (c === q) q = ''; }
+    else if (c === "'" || c === '"') q = c;
+  }
+  return q;
+}
+function dropDataHeredocs(cmd) {
+  const src = String(cmd);
+  if (/[\r\v\f]/.test(src)) return src;
+  const lines = src.split('\n');
+  const out = [];
+  let q = ''; // quote state at the start of the current line
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const ops = line.match(ANY_HEREDOC);
+    out.push(line);
+    if (line.includes('\\')) return src; // \" would fool the quote tracking
+    if (!ops) { q = quoteState(line, q); continue; }
+    if (q) return src; // this "<<" sits inside a string: it is not a heredoc header
+    const m = ops.length === 1 && line.match(DATA_HEAD);
+    if (!m) return src;
+    const [whole, dash, qt, tag] = m;
+    if (quoteState(whole.replace(`${qt}${tag}${qt}`, ''), '')) return src;
+    let j = i + 1;
+    while (j < lines.length && (dash ? lines[j].replace(/^\t+/, '') : lines[j]) !== tag) j++;
+    if (j >= lines.length) return src; // no end tag
+    out.push(lines[j]);
+    i = j;
+  }
+  if (q) return src; // a string is left open at the end
+  const rest = out.join('\n');
+  if (/[|`(){}#]|\\$/m.test(rest) || REDEFINE.test(rest)) return src;
+  return rest;
+}
+
+function checkCommand(cmd, cwd, tool = 'Bash') {
+  const plain = normGit(cmd);
+  for (const [re, why] of DENY) if (re.test(cmd) || re.test(plain)) return why;
   if (PIP_INSTALL.test(cmd) && !IN_VENV.test(cmd)) {
     return 'pip install would change the whole computer; create a virtual env first (python -m venv .venv) and use .venv/Scripts/pip';
   }
+  if (tool === 'Bash') cmd = dropDataHeredocs(cmd); // paths below are judged on what runs, not on file text being written
   if (OUTSIDE_VARS.test(cmd)) return 'the command refers to folders outside the task folder (home, AppData, Program Files, Windows)';
   const toks = tokens(cmd);
   for (let i = 0; i < toks.length; i++) {
@@ -147,7 +213,7 @@ process.stdin.on('end', () => {
     if (p && !inside(norm(path.win32.resolve(cwd, p)), ROOT)) problem = `edits must stay inside the task folder`;
   } else if (tool === 'Bash' || tool === 'PowerShell') {
     const cmd = String(input.command || '');
-    problem = checkCommand(cmd, cwd);
+    problem = checkCommand(cmd, cwd, tool);
     if (!problem) {
       wrapped = wrapCommand(tool, cmd);
       if (wrapped && wrapped.length > MAX_WRAPPED) {
@@ -173,4 +239,4 @@ process.stdin.on('end', () => {
 });
 }
 
-module.exports = { checkCommand, norm, wrapCommand }; // for tests
+module.exports = { checkCommand, norm, wrapCommand, dropDataHeredocs }; // for tests

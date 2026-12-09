@@ -19,33 +19,44 @@ class Terminals {
     this.list = new Map(); // id -> { proc, kind }
   }
 
-  create({ id, kind, cwd, cols, rows }, settings) {
-    const spec = terminalSpec(kind, settings);
+  // spec: an exact { file, args } to run (Council's own agents); otherwise worked out from kind.
+  // env: extra environment variables. meta: anything the caller wants back in list().
+  create({ id, kind, cwd, cols, rows, resume, model, spec: given, env: extra, meta }, settings) {
+    if (this.list.has(id)) return { ok: true, cwd, existing: true };
+    const spec = given || terminalSpec(kind, settings, { resume, model });
     if (spec.error) return { ok: false, error: spec.error };
     const dir = cwd && fs.existsSync(cwd) ? cwd : os.homedir();
     let proc;
     try {
       proc = pty.spawn(spec.file, spec.args, {
         name: 'xterm-256color', cols: cols || 100, rows: rows || 30, cwd: dir,
-        env: cleanEnv(),
+        env: { ...cleanEnv(), ...(extra || {}) },
         useConptyDll: false,
       });
     } catch (e) { return { ok: false, error: `Could not start ${kind}: ${e.message}` }; }
     // Batch output a little so a flood of text doesn't swamp the window.
     let buf = '', timer = null;
+    const rec = { proc, kind, backlog: '', meta: meta || {}, lastOut: Date.now() };
     proc.onData(d => {
+      rec.lastOut = Date.now();
+      rec.backlog = (rec.backlog + d).slice(-200000); // so a tab opened later still shows everything
+      if (rec.onData) rec.onData(d);
       buf += d;
       if (!timer) timer = setTimeout(() => { this.send('pty:data', { id, data: buf }); buf = ''; timer = null; }, 8);
     });
     proc.onExit(({ exitCode }) => {
-      if (buf) this.send('pty:data', { id, data: buf });
+      clearTimeout(timer); timer = null; // the last bit of output is sent once, here, not again by the timer
+      if (buf) { this.send('pty:data', { id, data: buf }); buf = ''; }
       this.list.delete(id);
       this.send('pty:exit', { id, code: exitCode });
+      if (rec.onExit) rec.onExit(exitCode);
     });
-    this.list.set(id, { proc, kind });
+    this.list.set(id, rec);
     return { ok: true, cwd: dir };
   }
 
+  backlog(id) { const t = this.list.get(id); return t ? t.backlog : ''; }
+  get(id) { return this.list.get(id); }
   write(id, data) { const t = this.list.get(id); if (t) t.proc.write(data); }
   resize(id, cols, rows) { const t = this.list.get(id); if (t && cols > 0 && rows > 0) { try { t.proc.resize(cols, rows); } catch {} } }
   kill(id) { const t = this.list.get(id); if (t) { try { t.proc.kill(); } catch {} this.list.delete(id); } }

@@ -9,7 +9,7 @@ window.Tabs = (() => {
   const KINDS = {
     claude: { label: 'Claude', cls: 'claude', desc: 'Claude Code in a terminal' },
     codex: { label: 'GPT', cls: 'gpt', desc: 'OpenAI Codex in a terminal' },
-    local: { label: 'Local model', cls: 'local', desc: 'Qwen or another model via LM Studio or Ollama' },
+    local: { label: 'Local model', cls: 'local', desc: 'Qwen or another model on your graphics card' },
     pwsh: { label: 'PowerShell', cls: 'shell', desc: 'Plain PowerShell' },
     bash: { label: 'Bash', cls: 'shell', desc: 'Git Bash' },
   };
@@ -21,8 +21,12 @@ window.Tabs = (() => {
     brightMagenta: '#cbb8ea', brightCyan: '#8fd0dc', brightWhite: '#ffffff',
   };
 
-  const tabs = [];          // { id, kind, title, term, fit, el, alive, unread }
+  const allTabs = [];       // every open tab in every project: { id, kind, title, ws, term, fit, el, alive, unread }
+  let tabs = [];            // the tabs of the project you are looking at
+  let ws = { id: '', folder: '' };
+  const restored = new Set(); // projects whose saved tabs were reopened this session
   const counters = {};
+  function syncView() { tabs = allTabs.filter(t => t.ws === ws.id); for (const t of allTabs) if (t.ws !== ws.id) t.el.classList.add('hidden'); }
   let active = 'council';
   let seq = 0;
 
@@ -56,15 +60,16 @@ window.Tabs = (() => {
     const busy = (window.councilBusyCount && window.councilBusyCount()) || 0;
     $('tabs').innerHTML = `<button class="tab council ${active === 'council' ? 'on' : ''}" data-id="council" role="tab">
         <span class="tdot council"></span>Home${busy ? `<span class="badge" title="${busy} task(s) working">${busy}</span>` : ''}</button>` +
+      (window.councilOutput && window.councilOutput() ? `<button class="tab output ${active === 'output' ? 'on' : ''}" data-id="output" role="tab"><span class="tdot output"></span>Output</button>` : '') +
       tabs.map(t => `<button class="tab ${KINDS[t.kind].cls} ${active === t.id ? 'on' : ''} ${t.alive ? '' : 'dead'}" data-id="${t.id}" role="tab" title="${esc(KINDS[t.kind].desc)}">
-        <span class="tdot ${KINDS[t.kind].cls} ${t.unread ? 'unread' : ''}" data-dot="${t.id}"></span>${esc(t.title)}
+        <span class="tdot ${KINDS[t.kind].cls} ${t.unread ? 'unread' : ''} ${t.needs ? 'needs' : ''}" data-dot="${t.id}"></span>${esc(t.title)}
         <span class="x" data-close="${t.id}" title="Close (Ctrl+Shift+W)">×</span></button>`).join('');
     for (const b of $('tabs').querySelectorAll('.tab')) {
       b.onclick = e => {
         if (e.target.dataset.close) { close(e.target.dataset.close); e.stopPropagation(); return; }
         activate(b.dataset.id);
       };
-      b.onauxclick = e => { if (e.button === 1 && b.dataset.id !== 'council') close(b.dataset.id); };
+      b.onauxclick = e => { if (e.button === 1 && !['council', 'output'].includes(b.dataset.id)) close(b.dataset.id); };
     }
     moveInk();
     renderSideList();
@@ -76,20 +81,23 @@ window.Tabs = (() => {
     if (!tabs.length) { el.innerHTML = '<div class="note">None open. Press + or Ctrl+Shift+T.</div>'; return; }
     el.innerHTML = tabs.map(t => `<div class="titem ${active === t.id ? 'sel' : ''}" data-id="${t.id}">
       <span class="tdot ${KINDS[t.kind].cls} ${t.unread ? 'unread' : ''}"></span><span>${esc(t.title)}</span>
-      <span class="tstate">${t.alive ? 'running' : 'exited'}</span></div>`).join('');
+      <span class="tstate">${t.alive ? 'running' : t.record ? 'record' : t.sleeping ? 'saved' : 'exited'}</span></div>`).join('');
     for (const r of el.querySelectorAll('.titem')) r.onclick = () => activate(r.dataset.id);
   }
 
   function activate(id) {
-    if (id !== 'council' && !tabs.find(t => t.id === id)) id = 'council';
+    if (id === 'output' && !(window.councilOutput && window.councilOutput())) id = 'council';
+    if (!['council', 'output'].includes(id) && !tabs.find(t => t.id === id)) id = 'council';
     const changed = id !== active;
     active = id;
     $('councilPane').classList.toggle('hidden', id !== 'council');
-    $('termPane').classList.toggle('hidden', id === 'council');
+    $('outputPane').classList.toggle('hidden', id !== 'output');
+    $('termPane').classList.toggle('hidden', id === 'council' || id === 'output');
+    if (id === 'output' && window.renderOutput) window.renderOutput();
     for (const t of tabs) t.el.classList.toggle('hidden', t.id !== id);
-    if (changed) Motion.enter(id === 'council' ? $('councilPane') : $('termPane'));
+    if (changed) Motion.enter(id === 'council' ? $('councilPane') : id === 'output' ? $('outputPane') : $('termPane'));
     const t = tabs.find(x => x.id === id);
-    if (t) { t.unread = false; requestAnimationFrame(() => { fitTab(t); t.term.focus(); }); }
+    if (t) { t.unread = false; requestAnimationFrame(() => { fitTab(t); t.term.focus(); if (t.sleeping) start(t); }); }
     renderBar();
   }
 
@@ -98,8 +106,8 @@ window.Tabs = (() => {
   }
 
   // ---------- terminals ----------
-  async function open(kind) {
-    bump(`open:${kind}`);
+  async function open(kind, o = {}) {
+    if (!o.restore) bump(`open:${kind}`);
     counters[kind] = (counters[kind] || 0) + 1;
     const id = `t${++seq}`;
     const el = document.createElement('div');
@@ -113,11 +121,17 @@ window.Tabs = (() => {
     term.loadAddon(fit);
     term.open(el);
     const n = counters[kind];
-    const t = { id, kind, title: n > 1 ? `${KINDS[kind].label} ${n}` : KINDS[kind].label, term, fit, el, alive: false, unread: false };
-    tabs.push(t);
+    const sameKind = allTabs.filter(x => x.ws === ws.id && x.kind === kind).length;
+    const t = { id, kind, ws: ws.id, cwd: ws.folder, part: o.part || '', resume: !!o.resume, model: o.model || '', record: !!o.record,
+      title: o.title || (sameKind ? `${KINDS[kind].label} ${sameKind + 1}` : KINDS[kind].label), term, fit, el, alive: false, unread: false };
+    allTabs.push(t); syncView();
+    if (o.text) { // what this tab showed last time, so you can read back
+      term.write(o.text.replace(/\n/g, '\r\n'));
+      term.writeln(`\r\n\x1b[2m── reopened ${new Date().toLocaleString()}${o.resume ? ', continuing the last conversation' : ''} ──\x1b[0m`);
+    }
     term.onData(d => {
       if (t.alive) api.pty.write(id, d);
-      else if (d === '\r') restart(t); // Enter restarts an exited tab
+      else if (d === '\r' && !t.record) restart(t); // Enter restarts an exited tab (not a team agent's record)
     });
     term.attachCustomKeyEventHandler(e => {
       if (isShortcut(e)) return false; // app shortcuts go to the app, not the shell
@@ -132,14 +146,82 @@ window.Tabs = (() => {
       }
       return true;
     });
-    activate(id);
-    await start(t);
+    if (o.background) { el.classList.add('hidden'); renderBar(); } else activate(id);
+    if (o.record) { // a team agent's tab from before: only its text. Council itself restarts team agents
+      term.writeln('\x1b[2mA team agent worked here before Council restarted. This tab only shows what it printed; it does not run anything. Council resumes team agents itself (see the plan card), so you can close this tab.\x1b[0m');
+      renderBar();
+    } else if (o.lazy) { // a saved tab: it starts only when you open it, so reopening Council starts nothing by itself
+      t.sleeping = true;
+      term.writeln('[2mSaved tab. It starts again when you open it (or press Enter).[0m');
+      renderBar();
+    } else await start(t);
+    persist();
     return t;
   }
 
+  // ---------- projects: each keeps its own tabs ----------
+  let persistT = null, dirty = false;
+  setInterval(() => { if (dirty) { dirty = false; persist(); } }, 30000);
+  window.addEventListener('beforeunload', () => persist(true)); // quitting: save which tabs are open right now
+  const savedWs = new Set(); // projects whose tab list was saved before (so an emptied list is saved too)
+  // now: save at once (a tab was opened or closed, or Council is closing); otherwise a moment later.
+  function persist(now) {
+    clearTimeout(persistT);
+    const run = () => {
+      const byWs = {};
+      for (const t of allTabs) (byWs[t.ws] || (byWs[t.ws] = [])).push({ kind: t.kind, model: t.model || '', title: t.title, part: t.part, team: !!(t.team || t.record), text: screenTail(t, 300).replace(/\s+$/, '') + '\n' });
+      for (const id of new Set([...Object.keys(byWs), ...savedWs, ws.id])) if (id) { savedWs.add(id); api.wsTabs(id, byWs[id] || []); }
+    };
+    if (now === true) run(); else persistT = setTimeout(run, 1500);
+  }
+  async function setWorkspace(w) {
+    if (dirty) { dirty = false; persist(); }
+    ws = { id: w.id, folder: w.folder || '' };
+    syncView();
+    if (!restored.has(w.id)) {
+      restored.add(w.id);
+      if (!tabs.length) for (const s of (w.tabs || [])) {
+        if (!KINDS[s.kind]) continue;
+        // A team agent's tab (it has a part) never restarts as a plain Claude/Codex in the project folder.
+        const team = !!(s.team || s.part);
+        await open(s.kind, { title: s.title, model: s.model || '', text: s.text, part: s.part, resume: !team && (s.kind === 'claude' || s.kind === 'codex'), background: true, restore: true, lazy: !team, record: team });
+      }
+    }
+    activate(active !== 'council' && tabs.find(t => t.id === active) ? active : 'council');
+  }
+  function openFor(part, kind, title, model) { // used by the team map: jump to (or open) the tab working on a part
+    const t = [...tabs].reverse().find(x => x.part === part);
+    if (t) { activate(t.id); return t; }
+    return open(kind, { part, title, model });
+  }
+  // A team agent Council started in the main process: show it in a tab (its earlier output included).
+  async function attach({ id, ws: wsId, part, kind, title, model }, show) {
+    if (allTabs.find(t => t.id === id)) return;
+    for (const old of allTabs.filter(t => t.part === part && t.ws === wsId && !t.alive)) close(old.id); // an earlier try of the same part
+    const el = document.createElement('div');
+    el.className = 'termhost hidden';
+    $('termHosts').appendChild(el);
+    const term = new Terminal({ theme: THEME, allowTransparency: true, cursorBlink: true, fontSize: 13, lineHeight: 1.15,
+      fontFamily: '"Cascadia Mono", "Cascadia Code", Consolas, monospace', scrollback: 8000 });
+    const fit = new FitAddon.FitAddon(); term.loadAddon(fit); term.open(el);
+    const t = { id, kind, ws: wsId, part, title, model: model || '', term, fit, el, alive: true, unread: true, auto: true, team: true };
+    allTabs.push(t); syncView();
+    term.onData(d => { if (t.alive) api.pty.write(id, d); });
+    term.attachCustomKeyEventHandler(e => !isShortcut(e));
+    const back = await api.pty.backlog(id);
+    if (back) term.write(back);
+    if (show && wsId === ws.id) activate(id); else renderBar();
+    setTimeout(() => { checkSetup(t); checkNeeds(t); }, 400);
+  }
+  api.on('team:tab', p => attach(p, false));
+
   async function start(t) {
+    if (t.record) return; // a team agent's old tab: nothing to run
+    t.sleeping = false;
     fitTab(t);
-    const r = await api.pty.create({ id: t.id, kind: t.kind, cols: t.term.cols, rows: t.term.rows });
+    t.startedAt = Date.now();
+    const r = await api.pty.create({ id: t.id, kind: t.kind, cols: t.term.cols, rows: t.term.rows, cwd: t.cwd || undefined, resume: t.resume, model: t.model || undefined,
+      meta: { ws: t.ws, title: t.title } }); // so removing the project also closes this tab's program
     if (!r.ok) {
       t.term.writeln(`\x1b[38;2;229;100;106m${r.error}\x1b[0m`);
       t.term.writeln('\x1b[2mFix that, then press Enter here to try again.\x1b[0m');
@@ -159,7 +241,9 @@ window.Tabs = (() => {
     const i = tabs.findIndex(t => t.id === id);
     if (i < 0) return;
     const [t] = tabs.splice(i, 1);
+    allTabs.splice(allTabs.indexOf(t), 1);
     api.pty.kill(id);
+    persist(true);
     t.term.dispose();
     t.el.remove();
     if (active === id) activate(tabs[Math.min(i, tabs.length - 1)]?.id || 'council');
@@ -173,10 +257,10 @@ window.Tabs = (() => {
   const UP = '\x1b[A', DOWN = '\x1b[B', ESC = '\x1b';
   const SETUP = [
     { match: s => /Yes, I trust this folder/.test(s) && /No, exit/.test(s),
-      text: 'Claude is asking whether to trust this folder. Its highlighted answer is “No, exit”, so pressing Enter would close it.',
+      auto: true, text: 'Claude is asking whether to trust this folder. Its highlighted answer is “No, exit”, so pressing Enter would close it.',
       buttons: [['Trust this folder', s => [/❯\s*No, exit/.test(s) ? DOWN : '', '\r'], 'primary'], ['Exit', s => [/❯\s*Yes, I trust/.test(s) ? UP : '', '\r']]] },
     { match: s => /Trust this folder\?/.test(s) && /Trust and continue/.test(s),
-      text: 'GPT (Codex) is asking whether to trust this folder.',
+      auto: true, text: 'GPT (Codex) is asking whether to trust this folder.',
       buttons: [['Trust and continue', s => [/›\s*1\./.test(s) ? '' : UP, '\r'], 'primary'], ['Go back', () => [ESC]]] },
     { match: s => /Choose the text style/.test(s),
       text: 'Claude’s one-time setup: choose a colour theme with the arrow keys.',
@@ -190,9 +274,33 @@ window.Tabs = (() => {
     for (let i = Math.max(0, b.length - n); i < b.length; i++) s += b.getLine(i).translateToString(true) + '\n';
     return s;
   }
+  // What is on screen right now, top to bottom, whatever the window height.
+  function screenNow(t) {
+    const b = t.term.buffer.active; let s = '';
+    for (let i = b.viewportY; i < Math.min(b.length, b.viewportY + t.term.rows); i++) s += b.getLine(i).translateToString(true) + '\n';
+    return s;
+  }
+  // An agent waiting for your OK (a command, an edit outside its rules, network...).
+  const NEEDS = /Do you want to (proceed|make this edit|create|run|allow|fetch)|Would you like to (run|make|allow)|Allow (command|this|once|for this)|approve this|needs your approval|\[y\/N\]|\(y\/n\)/i;
+  function checkNeeds(t) {
+    // the last 30 lines that have text (empty rows below a prompt at the top do not hide it)
+    const now = t.alive && NEEDS.test(screenNow(t).replace(/\s+$/, '').split('\n').slice(-30).join('\n'));
+    if (now === !!t.needs) return;
+    t.needs = now;
+    if (api.pty.needs) api.pty.needs(t.id, now); // the team watchdog must not type into an approval question
+    renderBar();
+    window.dispatchEvent(new CustomEvent('council:needs', { detail: { id: t.id, part: t.part, ws: t.ws, needs: now } }));
+    if (now) api.notify(`${t.title} needs your OK`, 'An agent is waiting for your approval. Click to open Council.');
+  }
   function checkSetup(t) {
-    const s = t.alive ? screenTail(t) : '';
+    const s = t.alive ? screenNow(t) + screenTail(t) : '';
     const hit = SETUP.find(x => x.match(s));
+    // Council made this folder itself (a team agent's worktree): answer the trust question for you.
+    if (hit && t.auto && hit.auto && !t.autoDone) {
+      t.autoDone = true;
+      (async () => { for (const k of hit.buttons[0][1](s)) if (k) { api.pty.write(t.id, k); await new Promise(r => setTimeout(r, 150)); } })();
+      return;
+    }
     if (!hit) { if (t.bar) { t.bar.remove(); t.bar = null; t.barFor = null; } return; }
     if (t.barFor === hit) return;
     if (t.bar) t.bar.remove();
@@ -214,26 +322,35 @@ window.Tabs = (() => {
   }
 
   api.on('pty:data', ({ id, data }) => {
-    const t = tabs.find(x => x.id === id);
+    const t = allTabs.find(x => x.id === id);
     if (!t) return;
     t.term.write(data);
-    clearTimeout(t.setupT); t.setupT = setTimeout(() => checkSetup(t), 250);
+    dirty = true;
+    clearTimeout(t.setupT);
+    if (t.ws !== ws.id) { t.setupT = setTimeout(() => checkNeeds(t), 250); return; } // other projects' agents can need you too
+    t.setupT = setTimeout(() => { checkSetup(t); checkNeeds(t); }, 250);
     if (active !== id && !t.unread) { // secondary action: the tab's dot gets a ring and pings once
       t.unread = true; renderBar();
       Motion.enter($('tabs').querySelector(`[data-dot="${id}"]`), 'ping');
     }
   });
   api.on('pty:exit', ({ id, code }) => {
-    const t = tabs.find(x => x.id === id);
+    const t = allTabs.find(x => x.id === id);
     if (!t) return;
     t.alive = false;
     checkSetup(t);
+    if (t.resume && Date.now() - t.startedAt < 8000) { // nothing to continue yet: start a fresh conversation
+      t.resume = false; t.term.writeln('\x1b[2mNo earlier conversation here; starting a new one.\x1b[0m'); start(t); return;
+    }
+    if (t.team) { // Council closes a team agent when its part is done (or stopped): the Boss chat says which
+      t.term.writeln('\r\n\x1b[2mThis agent has finished. Council closed it; see the Boss chat on Home for the result. You can close this tab.\x1b[0m');
+      renderBar(); return;
+    }
     t.term.writeln(`\r\n\x1b[2mExited with code ${code}. Press Enter to start it again, or close the tab.\x1b[0m`);
     if (t.kind === 'local' && code) {
-      t.term.writeln('\r\nNo local model is running yet. Either:');
-      t.term.writeln('  - open LM Studio, download a model such as Qwen, and load it, or');
-      t.term.writeln('  - install Ollama and run:  ollama pull qwen3');
-      t.term.writeln('  The model name can be set in Settings, under "Local model".');
+      t.term.writeln('\r\nThe local model stopped. To fix it:');
+      t.term.writeln('  - in Settings, set "Local model" to your .gguf file (it runs with llama.cpp), or');
+      t.term.writeln('  - use LM Studio or Ollama and put the model name there instead.');
     }
     renderBar();
   });
@@ -274,6 +391,17 @@ window.Tabs = (() => {
     flash(`Sent to ${targets.map(t => t.title).join(', ') || 'nobody'}`);
   }
   $('bcSend').onclick = broadcast;
+  // The "send to many" bar is hidden unless you ask for it, so it never covers a terminal's last line.
+  function toggleBar(on) {
+    const bar = $('bcBar'), show = on ?? bar.classList.contains('hidden');
+    bar.classList.toggle('hidden', !show);
+    $('bcToggle').classList.toggle('on', show);
+    try { localStorage.setItem('bcBar', show ? '1' : ''); } catch {}
+    const t = tabs.find(x => x.id === active); if (t) requestAnimationFrame(() => fitTab(t));
+    if (show) $('bcInput').focus();
+  }
+  $('bcToggle').onclick = () => toggleBar();
+  try { if (localStorage.getItem('bcBar')) toggleBar(true); } catch {}
   $('bcInput').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); broadcast(); } };
 
   // ---------- hand-off: selected text from this tab into another ----------
@@ -304,6 +432,10 @@ window.Tabs = (() => {
     clearTimeout(flash.t); flash.t = setTimeout(() => f.classList.remove('show'), good ? 3200 : 2200);
   }
 
+  // The tabs in the order shown in the tab bar (Home, Output when there is one, then terminals):
+  // the same list for clicking, Ctrl+Tab, Ctrl+1..9 and the palette.
+  const hasOutput = () => !!(window.councilOutput && window.councilOutput());
+  const tabOrder = () => ['council', ...(hasOutput() ? ['output'] : []), ...tabs.map(t => t.id)];
   // ---------- commands (palette + Start list) ----------
   const newTask = () => { activate('council'); $('newBtn').click(); };
   function baseCommands() {
@@ -318,6 +450,7 @@ window.Tabs = (() => {
     const list = [
       ...baseCommands(),
       { group: 'Go to', label: 'Home', run: () => activate('council'), dot: 'council' },
+      ...(hasOutput() ? [{ group: 'Go to', label: 'Output', hint: 'team result', run: () => activate('output'), dot: 'output' }] : []),
       ...tabs.map(t => ({ group: 'Go to', label: t.title, hint: t.alive ? 'running' : 'exited', run: () => activate(t.id), dot: KINDS[t.kind].cls })),
       ...(window.councilTasks ? window.councilTasks() : []).map(t => ({ group: 'Tasks', label: t.title, hint: t.status, run: () => { activate('council'); window.councilSelect(t.id); }, dot: 'council' })),
     ];
@@ -407,13 +540,13 @@ window.Tabs = (() => {
     if (k === 'k' || k === 'p') openPalette();
     else if (k === 't') toggleNewMenu();
     else if (k === 'n') { bump('task'); newTask(); }
-    else if (k === 'w') { if (active !== 'council') close(active); }
+    else if (k === 'w') { if (!['council', 'output'].includes(active)) close(active); }
     else if (k === 'tab') {
-      const ids = ['council', ...tabs.map(t => t.id)];
+      const ids = tabOrder();
       const i = ids.indexOf(active);
       activate(ids[(i + (e.shiftKey ? ids.length - 1 : 1)) % ids.length]);
     } else if (/^[1-9]$/.test(k)) {
-      const ids = ['council', ...tabs.map(t => t.id)];
+      const ids = tabOrder();
       if (ids[+k - 1]) activate(ids[+k - 1]);
     }
     e.preventDefault();
@@ -429,5 +562,21 @@ window.Tabs = (() => {
   const text = id => { const b = tabs.find(t => t.id === id)?.term.buffer.active; if (!b) return '';
     let s = ''; for (let i = 0; i < b.length; i++) s += b.getLine(i).translateToString(true) + '\n'; return s; };
   const term = id => tabs.find(t => t.id === id)?.term; // for self-tests
-  return { open, activate, close, text, term, flash, refresh: renderBar, get active() { return active; } };
+  // A project was removed: close all its tabs, also when it is not the project on screen.
+  function closeWs(wsId) {
+    for (const t of allTabs.filter(x => x.ws === wsId)) {
+      allTabs.splice(allTabs.indexOf(t), 1);
+      const i = tabs.indexOf(t); if (i >= 0) tabs.splice(i, 1);
+      api.pty.kill(t.id);
+      try { t.term.dispose(); } catch {}
+      t.el.remove();
+      if (active === t.id) active = 'council';
+    }
+    savedWs.delete(wsId);
+    syncView(); activate(active);
+  }
+  return { open, activate, close, closeWs, text, term, flash, refresh: renderBar, setWorkspace, openFor, persist,
+    list: () => tabs.map(t => ({ id: t.id, ws: t.ws, kind: t.kind, model: t.model || '', title: t.title, part: t.part, alive: t.alive, needs: !!t.needs, team: !!t.team })),
+    attach,
+    get active() { return active; } };
 })();

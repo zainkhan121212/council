@@ -1,6 +1,25 @@
 const api = window.council;
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+// Ask for one line of text inside the app. (Electron does not support window.prompt(): it
+// always returns null.) Resolves to the text, '' when left empty, or null when cancelled.
+function askText(question, value = '', okLabel = 'OK') {
+  return new Promise(done => {
+    const ov = document.createElement('div');
+    ov.className = 'overlay ask';
+    ov.innerHTML = `<div class="palette askbox"><div class="askq">${esc(question)}</div>
+      <input class="askin" value="${esc(value)}"><div class="row"><button class="ghost askno">Cancel</button><button class="primary askok">${esc(okLabel)}</button></div></div>`;
+    const inp = ov.querySelector('.askin');
+    const end = v => { ov.remove(); done(v); };
+    ov.querySelector('.askok').onclick = () => end(inp.value.trim());
+    ov.querySelector('.askno').onclick = () => end(null);
+    ov.onmousedown = e => { if (e.target === ov) end(null); };
+    inp.onkeydown = e => { if (e.key === 'Enter') end(inp.value.trim()); if (e.key === 'Escape') end(null); e.stopPropagation(); };
+    document.body.appendChild(ov);
+    inp.focus();
+  });
+}
+window.askText = askText;
 
 const WHO = {
   opus: { name: 'Claude Opus', tag: 'lead', cls: 'opus' },
@@ -50,9 +69,12 @@ const ago = ts => {
 };
 
 // ---------- sidebar ----------
+let projectGen = 0;
 async function refreshProject() {
+  const gen = ++projectGen;
   $('projectPath').textContent = state.project || 'No folder chosen';
   const st = await api.projectStatus();
+  if (gen !== projectGen) return; // a newer refresh (another project) already started: this answer is stale
   const note = $('projectNote');
   $('initBtn').classList.add('hidden');
   let sub;
@@ -60,13 +82,16 @@ async function refreshProject() {
   else if (!st.repo) { note.textContent = 'Not a git repository. Council tasks need git.'; $('initBtn').classList.remove('hidden'); sub = `${state.project} is not a git repository yet. Use Init git on the left to start council tasks here.`; }
   else if (!st.hasCommit) { note.textContent = 'Git repository with no commits yet.'; $('initBtn').classList.remove('hidden'); sub = `${state.project} has no commits yet. Init git commits the current files so tasks can branch from them.`; }
   else { note.textContent = `On branch ${st.branch}`; sub = `${state.project}, on branch ${st.branch}. Terminals open here.`; }
-  $('homeTitle').textContent = state.project ? state.project.split(/[\\/]/).filter(Boolean).pop() : 'No project open';
+  $('homeTitle').textContent = state.wsName || (state.project ? state.project.split(/[\\/]/).filter(Boolean).pop() : 'No project open');
+  $('homeTitle').title = $('homeTitle').textContent; // the full name when a long one is cut short
   $('homeSub').textContent = sub;
 }
 
-async function refreshAgents() {
-  $('agents').innerHTML = '<div class="note">Checking…</div>';
+let agentsMissing = false;
+async function refreshAgents(quiet) {
+  if (!quiet) $('agents').innerHTML = '<div class="note">Checking…</div>';
   const p = await api.probe();
+  agentsMissing = !p.claude.ok || !p.codex.ok;
   const row = (label, r, fix) => `<div class="agent"><span class="dot ${r.ok ? 'ok' : 'bad'}"></span><b>${label}</b>
     <span class="note">${esc(r.ok ? r.detail : r.detail === 'not installed' ? fix : r.detail)}</span></div>`;
   $('agents').innerHTML =
@@ -75,12 +100,16 @@ async function refreshAgents() {
     (p.codex.ok ? '' : '<div class="note">Until Codex is installed, Sonnet stands in as the peer.</div>') +
     lockRow(p.containment);
 }
+// A missing agent is often being updated (npm swaps its files): look again every minute and when Council gets focus.
+setInterval(() => { if (agentsMissing) refreshAgents(true); }, 60000);
+window.addEventListener('focus', () => { if (agentsMissing) refreshAgents(true); });
 
 function lockRow(c) {
   if (!c) return '';
   const claude = {
-    sandbox: ['ok', 'Claude builders are locked to their task folder'],
-    guard: ['warn', 'Claude builders run behind the guard only. Install Codex for the sandbox.'],
+    sandbox: ['ok', 'Claude builders and team agents are locked to their task folder'],
+    guard: ['warn', 'Claude builders run commands behind the guard only (sandbox is off in Settings)'],
+    'no-sandbox': ['warn', 'Claude builders may edit files but not run commands: the Windows sandbox (comes with Codex) was not found'],
     'no-commands': ['ok', 'Claude builders can edit files but not run commands'],
   }[c.claude] || ['warn', 'Claude builders: lock status unknown'];
   return `<div class="agent lock"><span class="dot ${claude[0]}"></span><span class="note">${claude[1]}</span></div>
@@ -92,8 +121,9 @@ function renderList() {
   if (window.Tabs) Tabs.refresh();
   if (view === 'empty') renderRecent();
   const list = $('taskList');
-  if (!state.tasks.length) { list.innerHTML = '<div class="note">No tasks yet.</div>'; return; }
-  list.innerHTML = state.tasks.map(t => `
+  const mine = projectTasks();
+  if (!mine.length) { list.innerHTML = `<div class="note">${state.tasks.length ? 'No tasks in this project yet.' : 'No tasks yet.'}</div>`; return; }
+  list.innerHTML = mine.map(t => `
     <div class="task ${t.id === selected ? 'sel' : ''}" data-id="${t.id}">
       <div class="ttitle">${esc(t.title)}</div>
       <div class="tstatus s-${t.status}">${BUSY.includes(t.status) ? '<span class="spin"></span>' : ''}${STATUS[t.status] || t.status}</div>
@@ -106,9 +136,13 @@ function renderList() {
   Motion.stagger(fresh, { step: 20 });
 }
 
+// Tasks of the open project only (each task remembers the folder it ran in).
+const normDir = p => String(p || '').replace(/[\\/]+$/, '').toLowerCase();
+function projectTasks() { const d = normDir(state.project); return d ? state.tasks.filter(t => !t.project || normDir(t.project) === d) : state.tasks; }
+
 function renderRecent(animate) {
   const el = $('recentList');
-  const recent = state.tasks.slice(0, 5);
+  const recent = projectTasks().slice(0, 5);
   el.innerHTML = recent.length ? recent.map(t => `<button class="rtask" data-id="${t.id}">
       <span class="ttl">${esc(t.title)}</span><span class="st s-${t.status}">${STATUS[t.status] || t.status} · ${ago(t.updatedAt || t.createdAt || Date.now())}</span></button>`).join('')
     : '<div class="more">No tasks yet. A task is one request, for example “add a login page”.</div>';
@@ -182,7 +216,7 @@ function renderDetail(resetLog) {
   if (t.status === 'awaiting-merge') {
     if (t.wt) a.append(btn('Open task folder', () => api.openPath(t.wt.dir)));
     a.append(btn('Reject', () => confirm('Throw away this task’s work?') && api.reject(t.id), 'danger'));
-    a.append(btn('Rework', () => api.rework(t.id, prompt('Optional note for the builder:') || '')));
+    a.append(btn('Rework', async () => { const n = await askText('Optional note for the builder:', '', 'Rework'); if (n !== null) api.rework(t.id, n); }));
     a.append(btn('Merge', () => api.merge(t.id), 'primary'));
   }
   if (['failed', 'cancelled'].includes(t.status)) a.append(btn('Retry', () => api.retry(t.id), 'primary'));
@@ -212,24 +246,31 @@ const FIELDS = [
   ['codexPath', 'Codex CLI path', 'blank = find it automatically'],
   ['opusModel', 'Lead and large-task model (Claude)', 'e.g. opus'],
   ['sonnetModel', 'Small-task model (Claude)', 'e.g. sonnet'],
-  ['codexModel', 'GPT model for Codex', 'blank = your Codex default'],
+  ['codexModel', 'GPT model for normal work (Codex)', 'gpt-6.2-sol (blank = your Codex default)'],
+  ['codexStrongModel', 'GPT model for hard parts and final review', 'gpt-6.2-astra'],
   ['peer', 'Peer critic', 'gpt or sonnet'],
   ['maxRounds', 'Most debate rounds before you decide', '3'],
   ['approveBeforeBuild', 'Ask me before building', 'true / false'],
   ['builderCommands', 'Builders can run commands (npm, tests)', 'true / false'],
   ['builderNetwork', 'Builders can use the internet (npm install)', 'true / false'],
   ['claudeSandbox', 'Lock Claude builders in the Windows sandbox', 'true / false'],
+  ['leanTabs', 'AI tabs start without your own MCP servers and Codex plugins (saves tokens)', 'true / false'],
   ['keepInTray', 'Keep running in the tray when the window closes', 'true / false'],
   ['autoResume', 'Continue paused tasks when Council opens', 'true / false'],
   ['startWithWindows', 'Start Council (hidden) with Windows', 'true / false'],
   ['maxCallsPerTask', 'Most AI calls per task', '25'],
   ['gptEffortThink', 'GPT thinking level for plans, votes and reviews', 'low, medium, high or xhigh (blank = Codex default)'],
-  ['gptEffortBuild', 'GPT thinking level when it builds', 'low, medium, high or xhigh (blank = Codex default)'],
+  ['gptEffortBuild', 'GPT thinking level when it builds', 'medium (low, medium, high or xhigh)'],
+  ['gptEffortHard', 'GPT thinking level for hard parts and final review', 'high (low, medium, high or xhigh)'],
   ['smallTaskBuilder', 'Who builds small tasks', 'balance, sonnet or gpt'],
-  ['localModel', 'Model for the Local model tab', 'e.g. qwen3, blank = default'],
+  ['localModel', 'Local model', 'a .gguf file such as D:\\models\\qwen.gguf, or a name like qwen3'],
+  ['llamaDir', 'llama.cpp folder', 'folder with llama-cli.exe (blank = G:\\council-tools\\llama)'],
+  ['localContext', 'Local model memory window (tokens)', '16384 is light; bigger uses more graphics memory'],
   ['localCmd', 'Custom command for the Local model tab', 'blank = lms chat or ollama run'],
+  ['teamMax', 'Team agents working at the same time', '3 (1 to 6; more is faster but uses more tokens)'],
+  ['updateDir', 'Update folder', 'where new Council-Setup files appear (blank = G:\council\dist)'],
 ];
-const BOOLS = ['approveBeforeBuild', 'builderCommands', 'builderNetwork', 'claudeSandbox', 'keepInTray', 'autoResume', 'startWithWindows'];
+const BOOLS = ['approveBeforeBuild', 'builderCommands', 'builderNetwork', 'claudeSandbox', 'leanTabs', 'keepInTray', 'autoResume', 'startWithWindows'];
 function openSettings() {
   $('settingsForm').innerHTML = FIELDS.map(([k, label, ph]) => `
     <label>${label}<input data-k="${k}" value="${esc(state.settings[k])}" placeholder="${esc(ph)}"></label>`).join('');
@@ -245,6 +286,9 @@ async function saveSettings() {
     if (el.dataset.k === 'peer') v = /sonnet/i.test(v) ? 'sonnet' : 'gpt';
     if (el.dataset.k === 'smallTaskBuilder') v = /^s/i.test(v) ? 'sonnet' : /^g/i.test(v) ? 'gpt' : 'balance';
     if (/^gptEffort/.test(el.dataset.k)) v = (v.toLowerCase().match(/minimal|low|medium|xhigh|high/) || [''])[0];
+    if (el.dataset.k === 'localContext') v = Math.min(131072, Math.max(2048, parseInt(v, 10) || 16384));
+    if (el.dataset.k === 'teamMax') v = Math.min(6, Math.max(1, parseInt(v, 10) || 3));
+    if (['localModel', 'llamaDir', 'updateDir'].includes(el.dataset.k)) v = v.replace(/^"|"$/g, '');
     s[el.dataset.k] = v;
   }
   state.settings = await api.saveSettings(s);
