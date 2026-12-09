@@ -1,7 +1,7 @@
 {
   "name": "council",
   "productName": "Council",
-  "version": "0.6.10",
+  "version": "0.6.11",
   "description": "Multi-agent desktop app for Windows: a Boss (Claude) plans, a team of Claude, GPT and local Qwen agents builds, a reviewer checks.",
   "author": "Council",
   "main": "main.js",

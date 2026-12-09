@@ -7,6 +7,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs'), os = require('os'), path = require('path');
 const { execFileSync } = require('child_process');
+const agents = require('../src/agents.js');
 const T = require('../src/team.js');
 T.Team.prototype.gptBlockedUntil = () => 0; // the real GPT quota of this machine must not matter
 const { Team } = T;
@@ -183,4 +184,112 @@ test('a new plan never replaces a team that started meanwhile', OPTS, async () =
   assert.strictEqual(s.w.plan, oldPlan);
   assert.ok(s.notes.some(n => /did not replace/.test(n)));
   assert.strictEqual(s.boss.planning(s.w.id), false);
+});
+
+// ---------- 0.6.11 ----------
+test('watchdog: an answered question further up does not hide a stuck agent', OPTS, async () => {
+  const s = setup();
+  await until(() => s.p.status === 'working', 5000);
+  Object.assign(s.recs[s.p.tab], { backlog: 'Do you want to proceed?\n> 1. Yes\n' + 'output after the answer '.repeat(100),
+    needs: false, outVersion: 3, screenVersion: 3 });
+  const ok = await until(() => s.writes.some(([, d]) => d === '\r'), 12000);
+  s.end();
+  assert.ok(ok, 'reminder typed and sent');
+});
+
+test('watchdog: waits while the newest output is not drawn yet', OPTS, async () => {
+  const s = setup();
+  await until(() => s.p.status === 'working', 5000);
+  const r = s.recs[s.p.tab];
+  Object.assign(r, { needs: false, outVersion: 4, screenVersion: 3 });
+  const keep = setInterval(() => { r.behindSince = Date.now(); }, 200); // always freshly behind
+  await sleep(7000);
+  clearInterval(keep);
+  const typed = s.writes.length;
+  r.behindSince = Date.now() - 60000; // the window does not keep up (hidden): the text decides
+  const later = await until(() => s.writes.length > 0, 9000);
+  s.end();
+  assert.strictEqual(typed, 0);
+  assert.ok(later, 'a hidden window does not switch the watchdog off');
+});
+
+test('watchdog: a reminder held back by a question does not count as given', OPTS, async () => {
+  const s = setup();
+  await until(() => s.p.status === 'working', 5000);
+  const r = s.recs[s.p.tab];
+  Object.assign(r, { needs: false, outVersion: 1, screenVersion: 1 });
+  assert.ok(await until(() => s.writes.length > 0, 12000));
+  r.needs = true; // the question appears between the text and Enter
+  await sleep(8000);
+  const enter = s.writes.some(([, d]) => d === '\r'), status = s.p.status;
+  r.needs = false;
+  const again = await until(() => s.writes.some(([, d]) => d === '\r'), 12000);
+  s.end();
+  assert.strictEqual(enter, false);
+  assert.strictEqual(status, 'working', 'not stopped while it waits for you');
+  assert.ok(again, 'a real reminder follows later');
+});
+
+test('an old test run that ends does not hide the new one from Stop', OPTS, async () => {
+  const s = setup({ start: false });
+  const d = s.w.folder;
+  fs.writeFileSync(path.join(d, 'wait.js'), 'setTimeout(() => {}, 4000);');
+  fs.writeFileSync(path.join(d, 'package.json'), JSON.stringify({ scripts: { test: 'node wait.js' } }));
+  const run = { id: 'r1', dir: d };
+  const a = s.team.runTests(run);
+  await sleep(2500);
+  const b = s.team.runTests(run);
+  const second = s.team.tests.get('r1');
+  await a;
+  const still = s.team.tests.get('r1') === second;
+  await b;
+  assert.ok(still, 'the running test process is still known');
+  assert.strictEqual(s.team.tests.size, 0);
+});
+
+const REVIEWS = { good: '2. Must fix: none\nVERDICT: READY', bad: '2. Must fix: none\nVERDICT: READY\nCorrection: this crashes.' };
+for (const [kind, text] of Object.entries(REVIEWS)) {
+  test(`a saved "ready" with a ${kind} review is checked again at start and before merging`, OPTS, async () => {
+    const s = setup({ review: async () => REVIEWS.good });
+    await until(() => s.p.status === 'working', 5000);
+    s.finish();
+    assert.ok(await until(() => s.w.plan.run.status === 'ready', 20000));
+    s.w.plan.output.reviews[0].text = text; // as an older Council saved it
+    if (kind === 'bad') {
+      const r = s.team.mergeToBase(s.w.id);
+      assert.ok(r.needForce, 'merge asks first');
+      assert.strictEqual(s.w.plan.run.status, 'needswork');
+      Object.assign(s.w.plan.output, { ready: true, problems: [] }); s.w.plan.run.status = 'ready';
+    }
+    new Team({ store: s.team.store, boss: s.boss, terminals: s.team.terminals, send() {} }); // Council starts again
+    assert.strictEqual(s.w.plan.run.status, kind === 'good' ? 'ready' : 'needswork');
+    assert.strictEqual(s.w.plan.output.ready, kind === 'good');
+    assert.ok(s.team.mergeToBase(s.w.id, kind === 'bad').ok, 'Merge (or Merge anyway) still works');
+    s.end();
+  });
+}
+
+test('removing a project stops the AI that is combining a merge clash', OPTS, async () => {
+  const s = setup();
+  await until(() => s.p.status === 'working', 5000);
+  const run = s.w.plan.run, real = agents.runAgent;
+  // the team branch and the part both change a.txt
+  fs.writeFileSync(path.join(run.dir, 'a.txt'), 'team\n'); git(run.dir, ['commit', '-qam', 'team']);
+  fs.writeFileSync(path.join(s.p.dir, 'a.txt'), 'part\n');
+  let child, closed = false;
+  agents.runAgent = ({ onSpawn }) => new Promise((_, no) => {
+    child = require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)']);
+    child.on('close', () => { closed = true; no(new Error('stopped')); });
+    onSpawn(child);
+  });
+  try {
+    s.finish();
+    assert.ok(await until(() => child, 15000), 'clash fixer started');
+    s.team.detach(s.w.id); s.boss.remove(s.w.id); // what "Remove project" does
+    assert.ok(await until(() => closed, 8000), 'the AI was stopped');
+    await sleep(500);
+    assert.ok(fs.existsSync(s.p.dir), 'the part folder is kept');
+    assert.strictEqual(git(run.dir, ['status', '--porcelain', '-uno']).trim(), '', 'no half-finished merge is left');
+    assert.strictEqual(git(run.dir, ['show', 'HEAD:a.txt']).trim(), 'team');
+  } finally { agents.runAgent = real; if (child && !closed) child.kill(); s.end(); }
 });

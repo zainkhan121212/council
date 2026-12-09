@@ -2,6 +2,8 @@
 
 9 December 2026 · Windows · Source build in `G:\council`
 
+**Repair update (9 December 2026).** Section 7 records all 14 fixes, their test results, and the separate 0.6.10 source copy.
+
 ## 1. Summary
 
 **30 of the 34 old bugs were fixed in the cases tested. Four were partly fixed. I found 10 additional bugs.** The highest priorities are losing unfinished files, sending keystrokes to an approval prompt, and allowing an unreliable review to unlock Merge.
@@ -161,4 +163,36 @@ On verification, the combined live branch printed both test success lines again,
 
 Raw evidence is in `C:\Users\GNG\AppData\Local\Temp\cq069-79e3c1`. The key files are ui.png, ui-events.txt, restart-events.txt, team-events.txt, measured-final.json, geom.log, guard.log, core.log, edges.log, race.log, ipc.log and the 065/068 regression logs.
 
+## 7. Repairs and retest — 9 December 2026
+
+The initial 0.6.9 QA found 30 old issues fixed in the tested cases, four old issues partly fixed, and ten additional bugs. I implemented changes for all 14 open findings in the separate 0.6.9 source copy. The table records what happened when I tested those changes. Sections 1–6 preserve the original observations.
+
+| Finding | What went wrong | What changed in the repaired 0.6.9 copy | What I verified |
+|---|---|---|---|
+| New 1 · Remove project | Removing a project could delete an unfinished file. | Removal stops the team and detaches the project. Its worktrees and branches stay on disk. | A scratch part's uncommitted file and its branch survived the detach path. A separate IPC check removed the project, stopped a Boss child and ignored its late reply. |
+| New 2 · Redo | Redo could destroy files that the watchdog had promised to keep. | Redo reuses a stopped part's saved worktree. It checks the branch before continuing. | A partial file survived timeout, Stop and Redo. The replacement agent reached working status. |
+| New 3 · Shell guard | Mixed quotes could make Council skip lines when checking a shell command. | The guard tracks the active quote and declines ambiguous heredoc syntax. | Two harmless mixed-quote fixtures retained their contents and were denied. The 36 self-contained guard cases passed. These were policy decisions on strings. |
+| New 4 · Approval prompts | A reminder or delayed Enter could go into a permission question. | Council checks the current terminal screen before each automatic input. A new output version must be processed before typing resumes. | A long prompt received no reminder. A prompt after Esc prevented the next writes. New output between the reminder and Enter blocked Enter. The renderer correctly reported a question appearing and clearing. |
+| New 5 · Contradictory review | A review could list a bug that had to be fixed and still unlock Merge. | Ordinary Merge requires an explicit empty Must fix section and an agreeing final verdict. Saved READY reviews are checked again. | A reported defect followed by READY produced Needs work. An explicit “none” with naming notes remained Ready. The separate 0.6.10 test also accepted the original Opus review format. |
+| New 6 · Late review | An old review could overwrite the result after Stop and Resume. | Each review carries its own identity. Stop invalidates it, and cleanup checks which test process owns the run. | I released the old READY reply first. Output stayed pending until the current NEEDS WORK reply arrived. |
+| New 7 · Completion marker | Independent agents waited on each other's private completion notes. | The shared-file check skips the normalized per-worktree completion marker. | Two spellings of the marker introduced no dependency. Adding a real shared source file restored the dependency. |
+| New 8 · Project map | A newly selected project briefly showed agents from the previous one. | Each tab exposes its project ID, and the map filters tabs by the selected project. | The browser recorded intermediate and final map frames during project switches. None mixed the two projects' names and agents. |
+| New 9 · Small window | Quick start pushed the Boss input and Plan button below the visible column. | The chat history can shrink and the column can scroll. | At 1000×650 with Quick start open, the input, Send and Plan all fit and passed browser hit tests. |
+| New 10 · Builder instructions | The common brief told a text-only agent to edit tests. | The brief makes test edits conditional on the assigned scope and respects explicit exclusions. | I checked the generated brief. This verifies the instructions. A new live Qwen run was outside the one-task allowance. |
+| Old 04 · Plan replacement | A late planning reply could orphan a team started on the original draft. | The planner checks the plan and run identities again after its reply arrives. | Starting the old draft before releasing a replacement reply left its part working, owned by the team and present on disk. |
+| Old 05 · Recovery | Damaged nested fields could break startup or records. Saving could overwrite the usable backup. | Loading validates nested run and record fields. Damaged runs cannot restart through Redo. Backup rotation checks the prior file before replacing the backup. | Startup and record access completed for a numeric run directory, numeric summary and null archived part. The valid backup survived a null primary, a flush and another corruption. |
+| Old 17 · Git options | A restricted operation could pass when Git's directory option was attached to its value. | The guard recognizes attached and separate option values before classifying the operation. | With the attached option, the checker rejected a restricted operation and allowed a harmless status request. |
+| Old 23 · Verdict format | A malformed word or a correction below READY could be treated as approval. | Only the final nonempty line can supply the verdict, with surrounding Markdown allowed and internal spelling preserved. | An internal underscore, an extended verdict word and a later correction all kept the result at Needs work. |
+
+### Which version contains these changes
+
+- **0.6.9** — The repaired source copy is in [G:/council-qa-fixes/0.6.9](G:/council-qa-fixes/0.6.9). Its changed files are main.js, preload.js, src/boss.js, src/guard.js, src/store.js, src/team.js, src/terminals.js, renderer/boss.js, renderer/tabs.js and renderer/style.css.
+- **0.6.10** — During the work, the main source folder advanced to 0.6.10 and contained independent changes for these findings. Its review parser still returned READY when a reviewer added “Correction: this crashes.” after READY. I made a separate copy of this newer source and changed only [src/team.js](G:/council-qa-fixes/0.6.10/src/team.js). It now requires an explicit empty Must fix section and an exact final verdict, and rechecks saved approvals. The controlled reviews, saved approval downgrade, original Opus review format, Stop/Resume race, project removal, Redo, plan replacement, approval-prompt timing and small-window renderer checks ran on this copy. The 0.6.9 suite counts below apply to 0.6.9.
+- **Installed application** — These are source changes in separate folders. This repair pass did not install a build, restart the open Council window, or modify the live application profile. The saved report is the only file updated under the main Council source folder by this repair pass.
+
+### Verification limits
+
+The final 0.6.9 runs passed 30 team checks, 14 watchdog checks, and 36 self-contained guard cases. The 37th historic guard case reads a prior agent session and was omitted from this repair run. Positive review fixtures were updated to say “Must fix: none”, as the real reviewer is instructed to do. One initial watchdog run failed its selected-GPT Redo assertion. The same case passed in isolation, and the full suite passed with available GPT quota fixed in the test fixture. The initial failure's cause was not independently established.
+
+The repair tests used disposable Git repositories, controlled model replies and isolated browser or IPC fixtures. No additional GPT, Claude or Qwen builder/reviewer calls were needed. Live model compliance, a packaged installer and a real interactive approval were not retested. Raw repair logs are in C:/Users/GNG/AppData/Local/Temp/council-fix-e2fc1e67/checks.
 

@@ -90,6 +90,28 @@ function cleanWorkspace(w, i) {
   };
 }
 
+// How good is a saved file? 'bad': the list of projects cannot be read (or is gone although the
+// backup has one), so the backup is better. 'hurt': something inside has the wrong type; Council
+// repairs it and carries on. 'good': fine. Missing fields are normal (older versions had fewer).
+function health(d, backup) {
+  if (!isObj(d)) return 'bad';
+  const none = v => v === undefined || v === null;
+  if (!none(d.workspaces) && !Array.isArray(d.workspaces)) return 'bad';
+  if (none(d.workspaces) && (d.workspaces === null || (isObj(backup) && objs(backup.workspaces).length))) return 'bad';
+  const list = (v, ok) => none(v) || (Array.isArray(v) && v.every(ok));
+  const text = v => none(v) || typeof v === 'string';
+  const obj = (v, ok) => none(v) || (isObj(v) && ok(v));
+  const plan = p => isObj(p) && Array.isArray(p.parts)
+    && p.parts.every(x => isObj(x) && [x.id, x.title, x.goal, x.summary, x.dir, x.branch].every(text) && list(x.files, text) && list(x.after, text))
+    && obj(p.run, r => [r.id, r.dir, r.branch, r.status].every(text))
+    && obj(p.output, o => list(o.reviews, r => isObj(r) && text(r.text)) && list(o.problems, text));
+  const good = list(d.tasks, isObj) && obj(d.settings, () => true) && list(d.workspaces, w => isObj(w)
+    && [w.id, w.name, w.folder].every(text) && list(w.chat, m => isObj(m) && text(m.text)) && list(w.tabs, isObj)
+    && (none(w.plan) || plan(w.plan)) && list(w.plans, plan));
+  return good ? 'good' : 'hurt';
+}
+const readJson = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return undefined; } };
+
 class Store {
   constructor(dir) {
     this.file = path.join(dir, 'council-data.json');
@@ -100,14 +122,22 @@ class Store {
     try { raw = fs.readFileSync(this.file, 'utf8'); } catch {}
     if (raw !== null) {
       try { data = JSON.parse(raw); } catch { data = null; }
-      if (!isObj(data)) {
-        // Never overwrite unreadable data: put it aside, and fall back to the last good backup.
-        const aside = path.join(dir, `council-data.broken-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
-        try { fs.copyFileSync(this.file, aside); } catch {}
-        let restored = false;
-        try { const b = JSON.parse(fs.readFileSync(this.backup, 'utf8')); if (isObj(b)) { data = b; restored = true; } } catch {}
-        if (!restored) data = {};
-        this.problem = `Council's saved data could not be read. The damaged file was kept as ${aside}. ${restored ? 'Council loaded the last good backup instead.' : 'No backup was found, so Council started empty.'}`;
+      const old = readJson(this.backup);
+      const state = health(data, old);
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const aside = path.join(dir, `council-data.broken-${stamp}.json`);
+      if (state !== 'good') try { fs.copyFileSync(this.file, aside); } catch {} // never lose the damaged file: it may still help
+      if (state === 'bad') {
+        const restored = isObj(old) && health(old) !== 'bad';
+        const salvaged = !restored && isObj(data);
+        data = restored ? old : salvaged ? data : {};
+        this.problem = `Council's saved data could not be read. The damaged file was kept as ${aside}. ${restored ? 'Council loaded the last good backup instead.' : salvaged ? 'No good backup was found, so Council kept what it could still read.' : 'No backup was found, so Council started empty.'}`;
+      } else if (state === 'hurt') {
+        // The backup may still hold what is damaged here: keep a copy that later saves do not replace.
+        const kept = path.join(dir, `council-data.backup-${stamp}.json`);
+        let saved = false;
+        if (health(old) === 'good') try { fs.copyFileSync(this.backup, kept); saved = true; } catch {}
+        this.problem = `Some of Council's saved data was damaged. Council repaired what it could. The damaged file was kept as ${aside}.${saved ? ` The last good backup was kept as ${kept}.` : ''}`;
       }
     }
     this.data = {
@@ -142,12 +172,18 @@ class Store {
     const tmp = this.file + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2));
     if (Date.now() - this._lastBackup > 60000) {
-      // Back up only a file that holds real Council data: a damaged one ("null", a list...) must
-      // never replace the last good backup.
-      try { if (isObj(JSON.parse(fs.readFileSync(this.file, 'utf8')))) { fs.copyFileSync(this.file, this.backup); this._lastBackup = Date.now(); } } catch {}
+      // Back up only a sound file: a damaged one must never replace the last good backup. The copy
+      // is also written in one step, so a crash cannot leave half a backup.
+      try {
+        if (health(readJson(this.file), readJson(this.backup)) === 'good') {
+          fs.copyFileSync(this.file, this.backup + '.tmp');
+          fs.renameSync(this.backup + '.tmp', this.backup);
+          this._lastBackup = Date.now();
+        }
+      } catch {}
     }
     fs.renameSync(tmp, this.file);
   }
 }
 
-module.exports = { Store, DEFAULT_SETTINGS };
+module.exports = { Store, DEFAULT_SETTINGS, health };

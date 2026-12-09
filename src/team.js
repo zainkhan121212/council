@@ -99,17 +99,25 @@ Then 3 to 6 short lines: what you changed, which files, and the test result.
 
 let reviewSeq = 0; // numbers each final review (see finish)
 
-// Is the agent showing an approval question? The tab's visible screen (sent by the window) is the
-// best source. Without it, look at the recent output: the question can sit above a long command
-// preview and a Yes/No list, so the last question counts if little output came after it.
-function asking(rec) {
-  if (!rec) return false;
-  if (rec.needs) return true;
+// Is the agent showing an approval question? 'asking' | 'clear' | 'unknown'.
+// The window draws each agent's terminal and reports what the screen shows, with the number of the
+// output it has drawn. When that is the newest output, the screen decides: an old, answered
+// question further up no longer counts. While newer output is still being drawn: unknown, so wait.
+// If the window cannot keep up (hidden windows draw slowly) or does not report at all, the recent
+// text decides (careful: a recent question counts).
+const DRAW_MS = 5000;
+function screenState(rec) {
+  if (!rec) return 'unknown';
+  if (rec.outVersion !== undefined) {
+    if (rec.screenVersion === rec.outVersion) return rec.needs ? 'asking' : 'clear';
+    if (Date.now() - (rec.behindSince || 0) < DRAW_MS) return 'unknown';
+  }
+  if (rec.needs) return 'asking';
   const tail = String(rec.backlog || '').slice(-12000).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
   const re = new RegExp(NEEDS_OK.source, 'gi');
   let last = -1, m;
   while ((m = re.exec(tail))) last = m.index;
-  return last >= 0 && tail.length - last < 5000;
+  return last >= 0 && tail.length - last < 5000 ? 'asking' : 'clear';
 }
 
 // done.md: 'done' | 'failed' | 'unfinished' (exists but first line is not DONE/FAILED) | null (missing)
@@ -119,33 +127,44 @@ function doneState(file) {
   const first = (t.split(/\r?\n/).find(l => l.trim()) || '').trim().replace(/^[#*\s]+/, '');
   return { state: /^DONE\b/i.test(first) ? 'done' : /^FAILED\b/i.test(first) ? 'failed' : 'unfinished', text: t.trim() };
 }
-// The reviewer's verdict: the last line starting with VERDICT must be exactly READY or NEEDS WORK.
-// Only Markdown around a line is removed (not inside it: "REA_DY" is not READY).
-// READY counts only if the "Must fix" section says none: a review that lists a must-fix and
-// still ends READY contradicts itself, so it counts as NEEDS WORK.
-const unmark = l => l.trim().replace(/^(?:[>#]+\s*|[-*]\s+)+/, '').replace(/^[*_`]+|[*_`]+$/g, '').trim();
-function verdict(text) {
-  const ls = String(text || '').split(/\r?\n/).map(unmark).filter(Boolean);
-  for (let i = ls.length - 1; i >= 0; i--) {
-    if (!/^VERDICT\b/i.test(ls[i])) continue;
-    const m = ls[i].replace(/[*_`]+(?=\s|$)|(?<=:\s*)[*_`]+/g, '').match(/^VERDICT:\s*(READY|NEEDS WORK)\.?$/i);
-    if (!m) return null;
-    if (!/^READY$/i.test(m[1])) return 'needs';
-    return mustFixNone(ls.slice(0, i)) === false ? 'needs' : 'ready';
-  }
-  return null;
+// The reviewer's verdict: 'ready' | 'needs' | null (no clear verdict).
+// READY counts only when the review agrees with itself:
+//   - the very last line is the verdict (a "Correction: ..." after READY cancels it), and
+//   - there is exactly one "Must fix" section, and it clearly says there is nothing to fix.
+// Markdown around words is ignored, never inside them ("REA_DY" is not READY).
+const plainLine = l => l.trim().replace(/^(?:>\s*)+/, '').replace(/^#{1,6}\s+/, '')
+  .replace(/(^|[\s:(])[*_`]+(?=\S)/g, '$1').replace(/(\S)[*_`]+(?=$|[\s:.,!)])/g, '$1').trim();
+// "none" and its usual wordings, alone or followed only by sentences that say all is well.
+// Anything else ("None, but it crashes") is not a clear "none".
+const NONE = String.raw`(?:none|nothing|n\/a|none found|nothing found|nothing to fix|nothing blocking|no (?:must[ -]fix |blocking )?(?:items|issues|problems)(?: found)?)`;
+const WELL = String.raw`(?:(?:everything|all parts)(?: (?:the task|you) asked for| that was asked for)? (?:works?|is working)(?: (?:as (?:asked|expected|described)|correctly|fine))?|(?:all |the |all the )?tests (?:all )?pass)`;
+const NOTHING_TO_FIX = new RegExp(`^${NONE}[.!]?(?:\\s+${WELL}(?:,? and ${WELL})*[.!]?)*$`, 'i');
+
+function lastVerdict(text) {
+  const last = plainLine(String(text || '').trim().split(/\r?\n/).pop());
+  const m = /^VERDICT:\s*(READY|NEEDS WORK)\.?$/i.exec(last);
+  return m ? (/^READY$/i.test(m[1]) ? 'ready' : 'needs') : null;
 }
-// true: "Must fix" says none; false: it lists something; null: no such section found.
-function mustFixNone(ls) {
-  const at = ls.findIndex(l => /^(\d+[.)]\s*)?must[ -]fix\b/i.test(l));
-  if (at < 0) return null;
-  const body = [ls[at].replace(/^(\d+[.)]\s*)?must[ -]fix\b[^:]*:?/i, '')];
-  for (const l of ls.slice(at + 1)) {
-    if (/^(\d+[.)]\s*)?(small notes|notes|what was built|verdict)\b/i.test(l) || /^\d+[.)]\s/.test(l)) break;
-    body.push(l);
+function verdict(text) {
+  const v = lastVerdict(text);
+  if (v !== 'ready') return v;
+  let sections = 0, inside = false;
+  const body = [];
+  for (const raw of String(text).trim().split(/\r?\n/).slice(0, -1)) {
+    const line = plainLine(raw);
+    const head = /^(?:\d+[.)]\s*)?must[ -]fix\b\s*[:\u2013\u2014-]?\s*(.*)$/i.exec(line);
+    if (head) { sections++; inside = true; body.push(head[1]); }
+    else if (/^(?:\d+[.)]\s*)?small notes\b/i.test(line)) inside = false;
+    else if (inside && !/^[-*_]{3,}$/.test(line)) body.push(line.replace(/^[-*\u2022]\s+/, '')); // "---" is only a divider
   }
-  const t = body.map(unmark).join(' ').replace(/[*_`]/g, '').trim();
-  return !t || /^(none|nothing|no must[ -]fix (items|problems)?|n\/a)\b[.!]?\s*(\.|$)/i.test(t);
+  const said = body.map(plainLine).filter(Boolean).join(' ');
+  return sections === 1 && NOTHING_TO_FIX.test(said) ? 'ready' : 'needs';
+}
+const UNCLEAR = 'the review does not clearly say that nothing must be fixed';
+// Is a saved result really approved? Checked again from the review text itself, never from a saved "ready".
+function approved(o) {
+  const real = (o && o.reviews || []).filter(r => !r.failed);
+  return !!(o && o.ready) && real.length > 0 && real.every(r => verdict(r.text) === 'ready') && (!o.tests || o.tests.ok);
 }
 
 class Team extends EventEmitter {
@@ -155,9 +174,11 @@ class Team extends EventEmitter {
     this.timers = new Map();
     this.queues = new Map();   // run id -> promise: merges into one team folder happen one at a time
     this.tests = new Map();    // run id -> running "npm test" process
+    this.fixers = new Map();   // run id -> AI that is combining a merge clash
     // Work that was going on when Council closed is paused; "Resume team" continues it.
     for (const w of boss.list()) {
       const r = w.plan && w.plan.run;
+      if (r && r.status === 'ready' && w.plan.output && !approved(w.plan.output)) { this.unapprove(w.plan); store.save(); }
       if (!r || !['running', 'reviewing', 'blocked'].includes(r.status)) continue;
       if (r.dir && fs.existsSync(path.join(r.dir, '.git'))) {
         const mh = gitTry(r.dir, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']);
@@ -174,7 +195,15 @@ class Team extends EventEmitter {
   limit() { return Math.max(1, Math.min(6, parseInt(this.settings.teamMax, 10) || 3)); }
   save(w) { this.boss.emitWs(w); }
   note(w, text) { this.boss.say(w, 'system', text); }
-  owns(w, plan, p) { return w.plan === plan && plan.parts.includes(p) && !!plan.run; }
+  // false once the plan was cleared or replaced, or its project was removed
+  owns(w, plan, p) { return this.boss.ws(w.id) === w && w.plan === plan && plan.parts.includes(p) && !!plan.run; }
+  // A result saved as ready whose review does not support it: "Needs work" (Merge anyway still works).
+  unapprove(plan) {
+    const o = plan.output;
+    o.ready = false;
+    o.problems = [...(o.tests && !o.tests.ok ? ['the tests fail'] : []), UNCLEAR];
+    plan.run.status = 'needswork';
+  }
 
   // ---------- start ----------
   start(wsId) {
@@ -355,31 +384,50 @@ class Team extends EventEmitter {
       const n = newestChange(p.dir);
       if (n > act.newest) { if (act.newest) act.changed = now; act.newest = n; }
     }
-    if (asking(rec)) { act.changed = now; return; } // waiting for you, not stuck
+    if (act.nudging) return; // a reminder is being typed right now
+    const screen = screenState(rec);
+    if (screen === 'asking') { act.changed = now; return; } // waiting for you, not stuck
+    if (screen === 'unknown') return; // the newest output is still being drawn: look again in a moment
     const from = Math.max(act.since, act.nudgedAt);
     const quiet = now - Math.max(rec.lastOut || 0, from);
     const still = now - Math.max(act.changed, from);
     const idle = quiet >= IDLE_MS, hung = still >= HUNG_MS;
     if (!idle && !hung) return;
     const why = idle ? `went quiet for ${Math.round(quiet / 60000)} min` : `changed no file for ${Math.round(still / 60000)} min`;
-    if (!act.nudgedAt) {
-      act.nudgedAt = now;
-      if (hung && !idle) this.terminals.write(tab, '\x1b'); // interrupt the step it hangs on
-      // Check again right before every keystroke: an approval question may have appeared meanwhile.
-      const free = () => p.tab === tab && p.status === 'working' && !asking(this.terminals.get(tab));
-      setTimeout(() => {
-        if (!free()) return;
-        this.terminals.write(tab, NUDGE);
-        setTimeout(() => { if (free()) this.terminals.write(tab, '\r'); }, 400);
-      }, hung && !idle ? 1500 : 0);
-      this.note(w, `${MODEL[p.agent]} ${why} on "${p.title}" without finishing. Council reminded it to finish (or report FAILED).`);
-      return;
-    }
+    if (!act.nudgedAt) { this.nudge(w, plan, p, tab, act, why, hung && !idle).catch(() => {}); return; }
     clearInterval(this.timers.get(tab));
     Object.assign(p, { status: 'stopped', keepWork: true, error: `stuck: ${why} after a reminder` });
     try { this.terminals.kill(tab); } catch {}
     this.note(w, `${MODEL[p.agent]} is stuck on "${p.title}" (${why}, even after a reminder), so Council stopped it. Its files are kept. Press "Redo" to let the same agent (or one you pick on the plan card) continue from them.`);
     this.tick(w);
+  }
+
+  // Type the reminder. Before every keystroke the screen is checked again: an approval question may
+  // have appeared meanwhile, and Council never types into one. Then the reminder does not count, so
+  // the agent gets a real one later instead of being stopped without it.
+  async nudge(w, plan, p, tab, act, why, interrupt) {
+    const rec = this.terminals.get(tab);
+    const wait = ms => new Promise(r => setTimeout(r, ms));
+    const free = async () => {
+      for (let i = 0; i < DRAW_MS / 100 + 20; i++) { // longer than DRAW_MS, so "unknown" always settles
+        if (p.tab !== tab || p.status !== 'working' || !this.owns(w, plan, p) || this.terminals.get(tab) !== rec) return false;
+        const s = screenState(rec);
+        if (s !== 'unknown') return s === 'clear';
+        await wait(100);
+      }
+      return false;
+    };
+    act.nudging = true;
+    try {
+      if (interrupt) { this.terminals.write(tab, '\x1b'); await wait(1500); } // interrupt the step it hangs on
+      if (!await free()) return;
+      this.terminals.write(tab, NUDGE);
+      await wait(400);
+      if (!await free()) return;
+      this.terminals.write(tab, '\r');
+      act.nudgedAt = Date.now();
+      this.note(w, `${MODEL[p.agent]} ${why} on "${p.title}" without finishing. Council reminded it to finish (or report FAILED).`);
+    } finally { act.nudging = false; }
   }
 
   agentExited(w, plan, p, tab, code) {
@@ -432,6 +480,8 @@ class Team extends EventEmitter {
 
   async mergePart(w, plan, p) {
     const run = plan.run;
+    const gone = () => { if (!this.owns(w, plan, p)) throw new Error('the project was removed or its plan cleared'); };
+    gone(); // it may have waited for another part's merge
     const r = gitTry(run.dir, ['merge', '--no-ff', '--no-edit', '-m', `Merge team part ${p.id}: ${p.title}`, p.branch]);
     if (r.code === 0) return;
     const files = zlist(gitTry(run.dir, [...GITX, 'diff', '--name-only', '-z', '--diff-filter=U']).out);
@@ -440,15 +490,19 @@ class Team extends EventEmitter {
     this.note(w, `"${p.title}" clashes with earlier parts in ${files.join(', ')}. ${MODEL[fixer]} is combining both versions…`);
     try {
       await agentsMod.runAgent({ who: fixer === 'gpt' && !this.boss.gptAvailable() ? 'sonnet' : fixer, mode: 'build', cwd: run.dir, settings: this.settings,
+        onSpawn: child => this.fixers.set(run.id, child),
         prompt: `This folder is a git merge in progress. These files have clash markers (<<<<<<< ======= >>>>>>>): ${files.join(', ')}.\nKeep the work of BOTH sides: part "${p.title}" and the parts merged before it. Remove every clash marker, keep the code working, and run the tests if there are any. Do not run git commands.` });
+      gone();
       if (g.markersLeft(run.dir, files).length) throw new Error(`clash markers are still in ${files.join(', ')}`);
       git(run.dir, ['add', '-A']);
       git(run.dir, ['commit', '--no-edit', '-m', `Merge team part ${p.id}: ${p.title} (clash fixed)`]);
     } catch (e) { // never leave a half-finished merge behind: the team folder goes back to a clean state
-      gitTry(run.dir, ['merge', '--abort']);
+      // (only if it is still a worktree: in a half-removed folder git would act on your own project)
+      if (fs.existsSync(path.join(run.dir, '.git'))) gitTry(run.dir, ['merge', '--abort']);
       throw e;
-    }
+    } finally { this.fixers.delete(run.id); }
   }
+  stopFixer(run) { const c = this.fixers.get(run.id); if (c) killTree(c); }
 
   // npm test without freezing Council: runs in the background, stopped by "Stop team" or after 5 minutes.
   runTests(run) {
@@ -459,7 +513,7 @@ class Team extends EventEmitter {
       try { child = spawn(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['test'], { cwd: run.dir, shell: true, windowsHide: true }); }
       catch (e) { return resolve({ ok: false, tail: String(e.message || e) }); }
       this.tests.set(run.id, child);
-      const end = r => { if (done) return; done = true; clearTimeout(timer); this.tests.delete(run.id); resolve(r); };
+      const end = r => { if (done) return; done = true; clearTimeout(timer); if (this.tests.get(run.id) === child) this.tests.delete(run.id); resolve(r); }; // after Stop and Resume a newer test run may be listed
       const timer = setTimeout(() => { timedOut = true; killTree(child); }, TEST_TIMEOUT);
       child.stdout.on('data', d => keep(d.toString()));
       child.stderr.on('data', d => keep(d.toString()));
@@ -496,9 +550,9 @@ Write for the user in short, plain, simple English:
 2. Must fix: problems that block using it, and which part/agent they belong to. Only these count:
    wrong results or a crash in normal use, something the task asked for that is missing or broken,
    tests that fail (or no tests for the main behaviour the task asked to be tested), a security or data-loss risk.
-   Write "none" if there are none.
+   If there are none, write only the word "none" here and put every other remark under "Small notes".
 3. Small notes: anything else worth improving later (style, rounding, rare edge cases, polish). Keep it short.
-End with exactly one line: "VERDICT: READY" when "Must fix" is none, otherwise "VERDICT: NEEDS WORK".
+End with exactly one line: "VERDICT: READY" when "Must fix" is none, otherwise "VERDICT: NEEDS WORK". Write nothing after it.
 
 Parts (judge "Must fix" against what each part was asked to do):
 ${plan.parts.map(p => `- ${p.title} by ${MODEL[p.agent]}: ${String(p.goal || '').slice(0, 400)}`).join('\n')}
@@ -526,12 +580,12 @@ ${diff}`;
       if (!live()) return;
     }
     if (!live()) return;
-    // Ready only if every review that ran ends with exactly "VERDICT: READY" and the tests pass.
+    // Ready only if every review that ran clearly says so (see verdict) and the tests pass.
     const real = out.reviews.filter(r => !r.failed);
     out.ready = real.length > 0 && real.every(r => r.verdict === 'ready') && (!out.tests || out.tests.ok);
     out.problems = [
       ...(out.tests && !out.tests.ok ? ['the tests fail'] : []),
-      ...(!real.length ? ['nobody could review it'] : real.some(r => r.verdict !== 'ready') ? ['the review found problems'] : []),
+      ...(!real.length ? ['nobody could review it'] : real.some(r => lastVerdict(r.text) === 'needs') ? ['the review found problems'] : real.some(r => r.verdict !== 'ready') ? [UNCLEAR] : []),
     ];
     out.head = gitTry(run.dir, ['rev-parse', 'HEAD']).out;
     plan.output = out; run.status = out.ready ? 'ready' : 'needswork'; run.finishedAt = Date.now();
@@ -567,6 +621,7 @@ ${diff}`;
     if (!o) return { error: 'The final review has not run yet.' };
     const head = gitTry(run.dir, ['rev-parse', 'HEAD']).out;
     if (o.head && o.head !== head) return { error: 'The team changed after its review. Wait for the new review.' };
+    if (o.ready && !approved(o)) { this.unapprove(plan); this.save(w); }
     if (!o.ready && !force) return { error: `This result needs work: ${(o.problems || ['it was not approved']).join(' and ')}.`, needForce: true, problems: o.problems || [] };
     try { g.merge(w.folder, { branch: run.branch, baseBranch: run.baseBranch, baseCommit: run.baseCommit }, `Merge team: ${plan.summary}`); }
     catch (e) { return { error: e.message }; }
@@ -638,6 +693,7 @@ ${diff}`;
     const w = this.boss.ws(wsId), run = w && w.plan && w.plan.run;
     if (!run) return { ok: true };
     if (run.status !== 'merged') this.stop(wsId);
+    this.stopFixer(run);
     this.queues.delete(run.id);
     return { ok: true };
   }
@@ -646,6 +702,7 @@ ${diff}`;
     const w = this.boss.ws(wsId), plan = w && w.plan, run = plan && plan.run;
     if (!run) return { ok: true };
     if (!['merged'].includes(run.status)) this.stop(wsId);
+    this.stopFixer(run);
     for (const p of plan.parts) if (p.dir && p.status !== 'merged') g.removeWorktree(w.folder, p.dir, p.branch, true);
     if (run.status !== 'merged' && run.dir) {
       g.removeWorktree(w.folder, run.dir, run.branch, false);

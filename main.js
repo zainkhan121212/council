@@ -271,15 +271,15 @@ app.whenReady().then(() => {
   // Terminal tabs
   terminals = new Terminals(send);
   h('pty:create', opts => terminals.create({ ...opts, cwd: opts.cwd || store.data.project || require('os').homedir() }, store.data.settings));
-  h('pty:backlog', id => terminals.backlog(id));
+  h('pty:snapshot', id => terminals.snapshot(id));
   h('usage', () => { try { return require('./src/usage').usageToday(); } catch (e) { return { error: e.message }; } });
   h('pty:alive', () => [...terminals.list.entries()].map(([id, t]) => ({ id, kind: t.kind, ...t.meta })));
   const { Team } = require('./src/team');
   team = new Team({ store, boss, terminals, send });
   ipcMain.on('pty:write', (_e, id, data) => terminals.write(id, data));
   ipcMain.on('pty:resize', (_e, id, cols, rows) => terminals.resize(id, cols, rows));
-  // The tab's visible screen shows an approval question: the team watchdog must not type into it.
-  ipcMain.on('pty:needs', (_e, id, on) => { const r = terminals.get(id); if (r) r.needs = !!on; });
+  // What a team agent's screen shows now: the watchdog must not type into an approval question.
+  ipcMain.on('pty:screen', (_e, id, version, needs) => terminals.screen(id, version, needs));
   h('pty:kill', id => terminals.kill(id));
 
   tray = new Tray(nativeImage.createFromPath(ICON).resize({ width: 16, height: 16, quality: 'best' }));

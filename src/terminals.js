@@ -36,17 +36,23 @@ class Terminals {
     } catch (e) { return { ok: false, error: `Could not start ${kind}: ${e.message}` }; }
     // Batch output a little so a flood of text doesn't swamp the window.
     let buf = '', timer = null;
-    const rec = { proc, kind, backlog: '', meta: meta || {}, lastOut: Date.now() };
+    // outVersion numbers the output; screenVersion is the newest one the window has drawn (see screen()).
+    const rec = { proc, kind, backlog: '', meta: meta || {}, lastOut: Date.now(), outVersion: 0, screenVersion: 0, behindSince: 0, needs: false };
+    const flush = rec.flush = () => {
+      clearTimeout(timer); timer = null;
+      if (buf) { const data = buf; buf = ''; this.send('pty:data', { id, data, version: rec.outVersion }); }
+    };
     proc.onData(d => {
       rec.lastOut = Date.now();
+      if (rec.screenVersion === rec.outVersion) rec.behindSince = rec.lastOut;
+      rec.outVersion++;
       rec.backlog = (rec.backlog + d).slice(-200000); // so a tab opened later still shows everything
       if (rec.onData) rec.onData(d);
       buf += d;
-      if (!timer) timer = setTimeout(() => { this.send('pty:data', { id, data: buf }); buf = ''; timer = null; }, 8);
+      if (!timer) timer = setTimeout(flush, 8);
     });
     proc.onExit(({ exitCode }) => {
-      clearTimeout(timer); timer = null; // the last bit of output is sent once, here, not again by the timer
-      if (buf) { this.send('pty:data', { id, data: buf }); buf = ''; }
+      flush(); // the last bit of output is sent once, here, not again by the timer
       this.list.delete(id);
       this.send('pty:exit', { id, code: exitCode });
       if (rec.onExit) rec.onExit(exitCode);
@@ -56,6 +62,14 @@ class Terminals {
   }
 
   backlog(id) { const t = this.list.get(id); return t ? t.backlog : ''; }
+  // Everything so far plus its number, so a tab opened later neither misses nor repeats output.
+  snapshot(id) { const t = this.list.get(id); if (!t) return null; t.flush(); return { data: t.backlog, version: t.outVersion }; }
+  // The window has drawn the output up to `version`; needs: the screen shows an approval question.
+  screen(id, version, needs) {
+    const t = this.list.get(id);
+    if (!t || !Number.isInteger(version) || version < t.screenVersion || version > t.outVersion) return;
+    t.screenVersion = version; t.needs = needs === true;
+  }
   get(id) { return this.list.get(id); }
   write(id, data) { const t = this.list.get(id); if (t) t.proc.write(data); }
   resize(id, cols, rows) { const t = this.list.get(id); if (t && cols > 0 && rows > 0) { try { t.proc.resize(cols, rows); } catch {} } }

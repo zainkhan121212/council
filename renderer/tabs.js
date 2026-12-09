@@ -208,8 +208,11 @@ window.Tabs = (() => {
     allTabs.push(t); syncView();
     term.onData(d => { if (t.alive) api.pty.write(id, d); });
     term.attachCustomKeyEventHandler(e => !isShortcut(e));
-    const back = await api.pty.backlog(id);
-    if (back) term.write(back);
+    t.waiting = []; // output that arrives while the earlier output is being fetched
+    const back = await api.pty.snapshot(id).catch(() => null);
+    if (back) draw(t, back.data, back.version);
+    for (const c of t.waiting) if (!back || c.version > back.version) draw(t, c.data, c.version);
+    t.waiting = null;
     if (show && wsId === ws.id) activate(id); else renderBar();
     setTimeout(() => { checkSetup(t); checkNeeds(t); }, 400);
   }
@@ -287,10 +290,19 @@ window.Tabs = (() => {
     const now = t.alive && NEEDS.test(screenNow(t).replace(/\s+$/, '').split('\n').slice(-30).join('\n'));
     if (now === !!t.needs) return;
     t.needs = now;
-    if (api.pty.needs) api.pty.needs(t.id, now); // the team watchdog must not type into an approval question
     renderBar();
     window.dispatchEvent(new CustomEvent('council:needs', { detail: { id: t.id, part: t.part, ws: t.ws, needs: now } }));
     if (now) api.notify(`${t.title} needs your OK`, 'An agent is waiting for your approval. Click to open Council.');
+  }
+  // Write output to the tab. For a team agent, tell the watchdog what the screen shows once it is
+  // drawn: the live bottom screen, even if you scrolled up to read.
+  function draw(t, data, version) {
+    if (!t.team) return t.term.write(data);
+    t.term.write(data, () => {
+      const b = t.term.buffer.active; let s = '';
+      for (let i = b.baseY; i < b.length; i++) s += b.getLine(i).translateToString(true) + '\n';
+      api.pty.screen(t.id, version, NEEDS.test(s));
+    });
   }
   function checkSetup(t) {
     const s = t.alive ? screenNow(t) + screenTail(t) : '';
@@ -321,10 +333,10 @@ window.Tabs = (() => {
     Motion.enter(t.bar);
   }
 
-  api.on('pty:data', ({ id, data }) => {
+  api.on('pty:data', ({ id, data, version }) => {
     const t = allTabs.find(x => x.id === id);
     if (!t) return;
-    t.term.write(data);
+    if (t.waiting) t.waiting.push({ data, version }); else draw(t, data, version);
     dirty = true;
     clearTimeout(t.setupT);
     if (t.ws !== ws.id) { t.setupT = setTimeout(() => checkNeeds(t), 250); return; } // other projects' agents can need you too

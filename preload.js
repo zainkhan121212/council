@@ -13,9 +13,9 @@ api.pty = {
   create: opts => ipcRenderer.invoke('pty:create', opts),
   write: (id, data) => ipcRenderer.send('pty:write', id, data),
   resize: (id, cols, rows) => ipcRenderer.send('pty:resize', id, cols, rows),
-  needs: (id, on) => ipcRenderer.send('pty:needs', id, on),
+  screen: (id, version, needs) => ipcRenderer.send('pty:screen', id, version, needs),
   kill: id => ipcRenderer.invoke('pty:kill', id),
-  backlog: id => ipcRenderer.invoke('pty:backlog', id),
+  snapshot: id => ipcRenderer.invoke('pty:snapshot', id),
   alive: () => ipcRenderer.invoke('pty:alive'),
 };
 

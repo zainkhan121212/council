@@ -3,9 +3,21 @@
 Each version has a git tag (`v0.6.10`, …) and, from 0.6.10 on, a GitHub Release with its installer.
 Versions 0.5.0 to 0.6.9 were never committed one by one; their work is in the 0.6.10 commit.
 
+## 0.6.11 (2026-12-09)
+
+Closes gaps left in 0.6.10, most of them found by ChatGPT's follow-up check (section 7 of `docs/QA-report-0.6.9.md`). No new features.
+
+- Final review: READY counts only when the verdict is the very last line and the single "Must fix" section clearly says none. In 0.6.10, "Correction: this crashes." after READY, a numbered must-fix list, "None. But it crashes" or a missing section could still unlock Merge.
+- The reviewer is told to write only "none" when nothing must be fixed. Usual wordings such as "None. Everything works." and `VERDICT: **READY**` are accepted.
+- Saved READY results are checked again when Council starts and before merging. An unclear one becomes "Needs work"; Merge anyway still works.
+- Watchdog: it uses what the agent's screen shows now, so an approval you already answered no longer hides a stuck agent. A reminder held back by a question doesn't count as given.
+- Stop always reaches the newest test run after Stop and Resume.
+- Removing a project or clearing its plan stops the AI that is combining a merge clash, and leaves no half-finished merge.
+- Saved data: a file that lost its project list (even `{}`) loads the backup and never replaces it. If only something inside is damaged, Council repairs it and keeps a separate copy of the good backup.
+
 ## 0.6.10 (2026-12-09)
 
-Fixes for every problem in ChatGPT's QA report (`docs/QA-report-0.6.9.md`).
+Fixes for the problems in ChatGPT's QA report (`docs/QA-report-0.6.9.md`). One was only half fixed (text after the READY line); 0.6.11 completes it.
 
 - Removing a project stops its agents but keeps unfinished team work (folders and branches), as the dialog says.
 - Redo on a stopped or paused part keeps its files; the next agent continues from them.
