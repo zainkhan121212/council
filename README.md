@@ -1,16 +1,25 @@
 # Council
 
-A Windows desktop app where AI agents work as a **council** instead of just running side by side.
+A Windows desktop app where several AI agents work as one team on your project:
+a **Boss** (Claude) plans the work, a team of **Claude, GPT and a local Qwen** model builds it in parallel,
+and a reviewer checks the result before you merge.
 
-1. **Opus (lead)** writes a proposal for your request.
-2. **GPT via Codex (peer)** critiques it in its own words and ends with `VERDICT: AGREE` or `VERDICT: CHANGES`.
-3. Opus revises, and this repeats until they agree. After *Max debate rounds* without agreement, **you** decide.
-4. **Both vote** on size and builder. If both say small, **Sonnet** builds. If it's heavy, the builder is whoever both picked (Opus or GPT); if the votes split, the lead's pick wins.
-5. The builder works in its **own git worktree and branch** (`council/task-…`), so several tasks can run in parallel.
-6. The **other AI reviews** the diff, inside the task folder, so it can open and run the new files.
-7. You **Merge**, **Rework** or **Reject**. If the merge would **clash** with work merged earlier, Council stops *before* touching your project. **Let AI fix the clash** combines both versions on the task's own branch, has it reviewed again, and then you merge.
+The agents run through their own command-line tools with **your** subscriptions (Claude Code, Codex CLI)
+and a local model on your graphics card. There are no API keys and no extra bill.
 
-Until Codex is installed, Claude Sonnet stands in as the peer.
+## How a team works
+
+1. **Projects**: each project on the left has its own folder, Boss chat, saved tabs and plans.
+2. **Talk to the Boss** (Claude Sonnet) about what you want. Press **Plan it** and Claude Opus reads the project and writes a plan: a few parts, each with a difficulty and an agent.
+3. **Check the plan** on the right. Change the agent for any part (Opus, Sonnet, GPT or local Qwen), then **Approve**.
+4. **The team builds.** Each part runs in its own git worktree and branch, in a visible tab, in the right order. Hard parts go to the strongest models, easy parts to Sonnet or Qwen. If GPT is near its quota, its parts go to Claude.
+5. **Council merges** the finished parts, runs `npm test`, and **one reviewer** (GPT, or Opus as a fallback) checks the whole change: what was built, **Must fix**, **Small notes**, and a verdict.
+6. **You decide**: Merge into your branch, **Redo** a part (same or another agent), or **Merge anyway**.
+
+A watchdog reminds an agent that goes quiet and stops it if it stays stuck; its files are kept so Redo can continue from them.
+An agent waiting for your approval is never typed into: its tab blinks and Windows notifies you.
+
+The older **council task** flow is still there (`Ctrl+Shift+N`): Opus proposes, GPT critiques until they agree, both vote on who builds, and the other one reviews.
 
 ## Tabs and terminals
 
@@ -64,13 +73,14 @@ Closing the window keeps Council running in the **system tray**, and tasks keep 
 | Claude / Codex CLI path | blank = auto-detect |
 | Lead / heavy model | Claude model alias for Opus (`opus`) |
 | Small-task model | Claude model alias for Sonnet (`sonnet`) |
-| GPT model for Codex | blank = your Codex account default |
+| GPT model for Codex | model for normal building; a stronger one is used for hard parts and reviews |
 | Peer critic | `gpt` or `sonnet` |
 | Max debate rounds | rounds before you break the tie |
 | Ask me before building | pause after the vote for your OK (recommended) |
 | Builders can run commands | npm, tests, etc., inside their own task folder |
 | Builders can use the internet | needed for `npm install` |
 | Lock Claude builders in the Windows sandbox | recommended; needs Codex installed |
+| Team agents at once | how many team agents may work at the same time (1–6, default 3) |
 | Max AI calls per task | safety cap, so a runaway debate can't drain your usage (default 25) |
 | Keep running in the tray | closing the window doesn't stop tasks |
 | Continue paused tasks | resume interrupted tasks on launch |
@@ -84,7 +94,14 @@ Each task shows its usage: AI calls, new tokens (cached re-reads excluded), time
 npm install
 node node_modules/electron/install.js      # npm 12 skips install scripts, so fetch Electron manually
 npm start                                  # or double-click start.cmd
-npm run dist                               # build the installer into dist\
+npm test                                   # unit and team tests (Node 22+, git on PATH)
+npm run dist                               # build the installer into dist
 ```
 
-Data (settings and task history) is stored in `%APPDATA%\Council\council-data.json`.
+Data (settings, projects and history) is stored in `%APPDATA%\Council\council-data.json`, with a backup next to it.
+
+### Versions and releases
+
+- Work is committed to `main`; every push runs the tests on GitHub Actions (`.github/workflows/ci.yml`).
+- Each version updates `version` in `package.json` and `CHANGELOG.md`, gets a git tag (`v0.6.10`) and a GitHub Release with its installer.
+- To go back to an older version: `git checkout v0.6.10` (or download that release's installer).

@@ -1,0 +1,10 @@
+# Store text files with LF line endings in git; Windows checkouts get CRLF where git converts them.
+* text=auto
+# Windows scripts must keep CRLF to run correctly.
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+# Binary files: never touched.
+*.png binary
+*.ico binary
+*.exe binary

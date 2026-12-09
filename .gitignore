@@ -1,3 +1,21 @@
+# Dependencies and build output (rebuilt with npm install / npm run dist)
 node_modules/
-.council/
 dist/
+
+# Council's own working folders when it builds itself
+.council/
+
+# Logs, editor and OS files
+*.log
+npm-debug.log*
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Secrets and local settings: never commit these
+.env
+.env.*
+*.pem
+*.key

@@ -1,0 +1,39 @@
+# Runs on every push and pull request: checks that every file parses and that all tests pass.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      # --ignore-scripts: the tests need no Electron download and no native build
+      - name: Install
+        run: npm ci --ignore-scripts
+
+      - name: Syntax check
+        shell: bash
+        run: for f in main.js preload.js src/*.js renderer/*.js scripts/*.js; do node --check "$f" || exit 1; done
+
+      - name: Tests
+        run: npm test

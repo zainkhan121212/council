@@ -2,14 +2,66 @@
   "name": "council",
   "productName": "Council",
   "version": "0.6.10",
-  "description": "Multi-agent council for Windows: Claude and GPT debate, agree, vote, then the right agent builds.",
+  "description": "Multi-agent desktop app for Windows: a Boss (Claude) plans, a team of Claude, GPT and local Qwen agents builds, a reviewer checks.",
   "author": "Council",
   "main": "main.js",
   "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test \"tests/*.test.js\"",
+    "icon": "node scripts/make-icon.js",
+    "dist": "electron-builder --win nsis --x64"
+  },
   "license": "MIT",
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.council.desktop",
+    "productName": "Council",
+    "files": [
+      "main.js",
+      "preload.js",
+      "package.json",
+      "src/**",
+      "renderer/**",
+      "assets/**"
+    ],
+    "asarUnpack": [
+      "src/guard.js"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "icon": "assets/icon.png",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Council",
+      "runAfterFinish": true,
+      "artifactName": "Council-Setup-${version}.exe"
+    }
+  },
   "dependencies": {
     "@lydell/node-pty": "^1.2.0-beta.18",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0"
+  },
+  "engines": {
+    "node": ">=22"
   }
 }
