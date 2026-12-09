@@ -7,8 +7,9 @@
 //  - An agent signals it is finished by writing .council/done.md (first line DONE or FAILED).
 //    Council then commits its work, merges it into the team branch (one merge at a time; an AI
 //    fixes clashes), and starts the next parts.
-//  - When every part is merged, tests run (without freezing the app) and ONE reviewer checks it.
-//    "Ready" only when the tests pass and the review says READY; otherwise "Needs work".
+//  - When every part is merged, tests run (in the sandbox, without freezing the app) and ONE reviewer
+//    checks it. "Ready" only when the tests pass and the review says READY; otherwise "Needs work".
+//  - If your project changed since the team started, Council tests both together before merging.
 const { EventEmitter } = require('events');
 const fs = require('fs');
 const path = require('path');
@@ -176,10 +177,15 @@ class Team extends EventEmitter {
     this.queues = new Map();   // run id -> promise: merges into one team folder happen one at a time
     this.tests = new Map();    // run id -> running "npm test" process
     this.fixers = new Map();   // run id -> AI that is combining a merge clash
+    this.cancelled = new Set(); // run ids whose test before merging was stopped
     // Work that was going on when Council closed is paused; "Resume team" continues it.
     for (const w of boss.list()) {
       const r = w.plan && w.plan.run;
       if (r && r.status === 'ready' && w.plan.output && !approved(w.plan.output)) { this.unapprove(w.plan); store.save(); }
+      if (r && r.status === 'checking') { // closed while testing before a merge: only the throwaway folder is left
+        g.removeWorktree(w.folder, this.checkDir(r), '', false);
+        r.status = w.plan.output && w.plan.output.ready ? 'ready' : 'needswork'; store.save();
+      }
       if (!r || !['running', 'reviewing', 'blocked'].includes(r.status)) continue;
       if (r.dir && fs.existsSync(path.join(r.dir, '.git'))) {
         const mh = gitTry(r.dir, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']);
@@ -197,7 +203,8 @@ class Team extends EventEmitter {
   save(w) { this.boss.emitWs(w); }
   note(w, text) { this.boss.say(w, 'system', text); }
   // false once the plan was cleared or replaced, or its project was removed
-  owns(w, plan, p) { return this.boss.ws(w.id) === w && w.plan === plan && plan.parts.includes(p) && !!plan.run; }
+  here(w, plan) { return this.boss.ws(w.id) === w && w.plan === plan && !!plan.run; }
+  owns(w, plan, p) { return this.here(w, plan) && plan.parts.includes(p); }
   // A result saved as ready whose review does not support it: "Needs work" (Merge anyway still works).
   unapprove(plan) {
     const o = plan.output;
@@ -638,8 +645,46 @@ ${diff}`;
     return { diff, left };
   }
 
+  // Your project got new commits after the team started. Merging could then give a mix nobody ever
+  // tested. So Council makes that mix in a throwaway folder and tests it there: your project and the
+  // team's folder stay as they are. Returns { sha, tests } (tests: undefined without "npm test") or { stopped }.
+  checkDir(run) { return `${run.dir}-check`; }
+  async combine(w, plan, base) {
+    const run = plan.run, dir = this.checkDir(run);
+    const n = gitTry(w.folder, ['rev-list', '--count', `${run.branch}..${base}`]).out;
+    run.status = 'checking';
+    this.note(w, `"${run.baseBranch}" has ${n} new commit${n === '1' ? '' : 's'} since the team started. Council tests both together before merging…`);
+    try {
+      g.removeWorktree(w.folder, dir, '', false); // left over from a crash
+      git(w.folder, ['worktree', 'add', '--detach', dir, run.branch]);
+      git(dir, ['merge', '--no-ff', '-m', `Bring in the newest "${run.baseBranch}"`, base]);
+      const sha = git(dir, ['rev-parse', 'HEAD']);
+      const tests = await this.runTests({ id: run.id, dir });
+      return this.cancelled.delete(run.id) || !this.here(w, plan) ? { stopped: true } : { sha, tests };
+    } finally {
+      run.status = plan.output.ready ? 'ready' : 'needswork';
+      g.removeWorktree(w.folder, dir, '', false);
+    }
+  }
+  // The mix fails its tests: the team continues from it, so that Redo can fix it. (Not possible if
+  // someone changed the same files in the team's folder; then Redo works without your newest changes.)
+  adopt(plan, base, sha) {
+    const run = plan.run, o = plan.output;
+    if (gitTry(run.dir, ['merge', '--ff-only', sha]).code !== 0) return;
+    o.head = sha;
+    run.baseCommit = base; // from here on "the team's change" is measured from your newest commit
+    o.files = gitTry(run.dir, [...GITX, 'diff', '--stat', `${base}..${sha}`]).out;
+  }
+
   // force: merge even though the tests fail or the review found problems (the user confirmed it).
-  mergeToBase(wsId, force) {
+  // One at a time per team: a second click waits, then finds the work already merged.
+  async mergeToBase(wsId, force) {
+    const w = this.boss.ws(wsId), run = w && w.plan && w.plan.run;
+    if (!run) return { error: 'Nothing finished to merge.' };
+    if (run.status === 'checking') return { error: 'Council is already testing this before merging.' };
+    return this.serial(run.id, () => this.mergeNow(wsId, force));
+  }
+  async mergeNow(wsId, force) {
     const w = this.boss.ws(wsId), plan = w && w.plan, run = plan && plan.run;
     if (!run || !['ready', 'needswork'].includes(run.status)) return { error: 'Nothing finished to merge.' };
     if (!plan.parts.every(p => p.status === 'merged')) return { error: 'Some parts are not finished yet.' };
@@ -649,8 +694,41 @@ ${diff}`;
     if (o.head && o.head !== head) return { error: 'The team changed after its review. Wait for the new review.' };
     if (o.ready && !approved(o)) { this.unapprove(plan); this.save(w); }
     if (!o.ready && !force) return { error: `This result needs work: ${(o.problems || ['it was not approved']).join(' and ')}.`, needForce: true, problems: o.problems || [] };
-    try { g.merge(w.folder, { branch: run.branch, baseBranch: run.baseBranch, baseCommit: run.baseCommit }, `Merge team: ${plan.summary}`); }
-    catch (e) { return { error: e.message }; }
+    const wt = { branch: run.branch, baseBranch: run.baseBranch, baseCommit: run.baseCommit };
+    try {
+      g.checkMerge(w.folder, wt);
+      const base = git(w.folder, ['rev-parse', '--verify', `refs/heads/${run.baseBranch}`]);
+      const has = gitTry(w.folder, ['merge-base', '--is-ancestor', base, head]).code === 0;
+      let exact = has ? head : ''; // the commit that was tested with everything in your project
+      // You already accepted failing tests, or that this mix cannot be tested: no (second) test run.
+      const accepted = force && ((o.tests && !o.tests.ok) || o.unchecked === base);
+      if (!has && !accepted) {
+        const c = await this.combine(w, plan, base);
+        if (c.stopped) {
+          if (this.here(w, plan)) this.note(w, 'The test before merging was stopped. Nothing was merged.');
+          return { error: 'The test was stopped. Nothing was merged.' };
+        }
+        if (!c.tests || c.tests.notRun) {
+          o.unchecked = base;
+          const why = c.tests ? testProblem(c.tests)[0] : 'this project has no "npm test"';
+          return { error: `"${run.baseBranch}" changed after the team started, and ${why}, so Council could not check that both work together.`, needForce: true };
+        }
+        o.tests = c.tests;
+        if (!c.tests.ok) {
+          const why = `the tests fail together with your newest changes in "${run.baseBranch}"`;
+          this.adopt(plan, base, c.sha);
+          o.ready = false; run.status = 'needswork';
+          o.problems = [...(o.problems || []), why];
+          this.note(w, `Not merged: ${why}. Your project is unchanged. The Output tab shows the test output. "Redo" on a part lets an agent fix it: it gets that output.`);
+          if (this.store.flush) this.store.flush(); // git and the saved data must agree, even after a crash
+          return { error: `${why}. Your project is unchanged. See the Output tab.` };
+        }
+        exact = c.sha;
+      }
+      // With `exact`, your project gets precisely the tested files, or nothing if it changed meanwhile.
+      g.merge(w.folder, exact ? { ...wt, branch: exact } : wt, `Merge team: ${plan.summary}`, exact && base);
+    } catch (e) { return { error: e.message }; }
+    finally { if (this.here(w, plan)) this.save(w); }
     run.status = 'merged'; plan.status = 'done'; run.mergedAt = Date.now(); if (!o.ready) o.mergedAnyway = true;
     g.removeWorktree(w.folder, run.dir, run.branch, true);
     for (const p of plan.parts) if (p.branch) gitTry(w.folder, ['branch', '-D', p.branch]);
@@ -664,6 +742,7 @@ ${diff}`;
     if (!p || !plan.run) return { error: 'Start the team first.' };
     const run = plan.run;
     if (run.status === 'reviewing') return { error: 'Wait until the final review is finished.' };
+    if (run.status === 'checking') return { error: 'Wait until the test before merging is finished.' };
     if (run.status === 'merged') return { error: 'This team is already merged. Ask the Boss for a new plan instead.' };
     if (p.status === 'merging') return { error: 'This part is being merged right now. Try again in a moment.' };
     // A stopped, paused or failed part keeps its files (Council told the user so): the next agent continues
@@ -711,6 +790,11 @@ ${diff}`;
   stop(wsId) {
     const w = this.boss.ws(wsId), plan = w && w.plan, run = plan && plan.run;
     if (!run) return { error: 'No team running.' };
+    if (run.status === 'checking') { // mergeNow() notices and says so; nothing was changed
+      this.cancelled.add(run.id);
+      const t = this.tests.get(run.id); if (t) killTree(t);
+      return { ok: true };
+    }
     for (const p of plan.parts) if (['working', 'starting'].includes(p.status)) {
       clearInterval(this.timers.get(p.tab));
       try { this.terminals.kill(p.tab); } catch {}

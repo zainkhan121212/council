@@ -140,7 +140,7 @@
 
   // ---------- plan card ----------
   const PST = { waiting: 'waiting', starting: 'starting', working: 'working', merging: 'merging', merged: 'done', failed: 'failed', stopped: 'stopped', paused: 'paused' };
-  const RUNST = { running: 'Team is working', blocked: 'Team is stuck', paused: 'Paused (Council was closed)', stopped: 'Stopped', reviewing: 'Final review…', ready: 'Ready: see Output', needswork: 'Needs work: see Output', merged: 'Merged', failed: 'Final review failed' };
+  const RUNST = { running: 'Team is working', blocked: 'Team is stuck', paused: 'Paused (Council was closed)', stopped: 'Stopped', reviewing: 'Final review…', checking: 'Testing before the merge…', ready: 'Ready: see Output', needswork: 'Needs work: see Output', merged: 'Merged', failed: 'Final review failed' };
   const agentOpts = sel => Object.keys(AG).filter(k => k !== 'boss' && !AG[k].mapOnly).map(k => `<option value="${k}" ${sel === k ? 'selected' : ''}>${AG[k].name}</option>`).join('');
   // "waits for truncate": which unfinished parts a waiting part needs first
   function waitText(p, x) {
@@ -157,7 +157,7 @@
     const rows = p.parts.map(x => {
       const st = x.status || '';
       // Redo also works on a part that is still working (an agent that got stuck): it stops it and starts over.
-      const canRedo = run && ['failed', 'stopped', 'paused', 'merged', 'working', 'starting'].includes(st) && !['reviewing', 'merged'].includes(run.status);
+      const canRedo = run && ['failed', 'stopped', 'paused', 'merged', 'working', 'starting'].includes(st) && !['reviewing', 'checking', 'merged'].includes(run.status);
       const after = (x.after || []).length ? `<span class="after" title="Starts after: ${esc(x.after.join(', '))}">after ${x.after.length}</span>` : '';
       return `<div class="prow ${esc(st)}"><span class="diff ${esc(x.difficulty)}">${esc(x.difficulty)}</span>
         <span class="pname" title="${esc(x.goal)}${x.error ? `\n\nProblem: ${esc(x.error)}` : ''}${x.summary ? `\n\nDone: ${esc(x.summary)}` : ''}">${esc(x.title)}</span>${after}
@@ -168,6 +168,7 @@
     let ctl = '';
     if (!run && !approved) ctl = '<button id="planDiscard" class="ghost">Discard</button><button id="planApprove" class="primary">Approve and start</button>';
     else if (run && run.status === 'running') ctl = '<button id="teamStop" class="ghost">Stop team</button>';
+    else if (run && run.status === 'checking') ctl = '<button id="checkStop" class="ghost">Stop the test</button>';
     else if (run && ['paused', 'stopped'].includes(run.status)) ctl = '<button id="planDiscard" class="ghost">Discard</button><button id="teamResume" class="primary">Resume team</button>';
     else if (run && run.status === 'ready') ctl = `<button id="openOutput" class="ghost">See Output</button><button id="teamMerge" class="primary">Merge into ${esc(run.baseBranch || 'main')}</button>`;
     else if (run && run.status === 'needswork') ctl = `<button id="planDiscard" class="ghost">Clear plan</button><button id="openOutput" class="ghost">See Output</button><button id="teamMerge" class="ghost warn">Merge anyway</button>`;
@@ -193,6 +194,7 @@
     on('planApprove', approve);
     on('planDiscard', () => { if (!run || confirm('Clear this plan? Work already merged into the team branch stays in git.')) api.planDiscard(cur.id); });
     on('teamStop', () => { if (confirm('Stop all agents of this team? You can resume later.')) api.teamStop(cur.id); });
+    on('checkStop', () => api.teamStop(cur.id)); // nothing is lost: the result stays as it was reviewed
     on('teamResume', () => api.teamResume(cur.id));
     on('openOutput', () => Tabs.activate('output'));
     on('teamMerge', mergeTeam);
@@ -210,11 +212,15 @@
     }
   }
   async function mergeTeam() {
-    const run = cur.plan.run, o = cur.plan.output || {};
+    const id = cur.id, run = cur.plan.run, o = cur.plan.output || {}; // testing can take minutes: you may look at another project meanwhile
     const anyway = run.status === 'needswork';
     if (anyway ? !confirm(`This result is NOT ready: ${(o.problems || ['it was not approved']).join(' and ')}.\n\nMerge it into "${run.baseBranch}" anyway?`)
       : !confirm(`Merge the team's work into "${run.baseBranch}"?`)) return;
-    const r = await api.teamMerge(cur.id, anyway);
+    let r = await api.teamMerge(id, anyway);
+    if (r && r.needForce) { // e.g. your project changed and has no tests
+      if (!confirm(`${r.error}\n\nMerge anyway?`)) return;
+      r = await api.teamMerge(id, true);
+    }
     if (r && r.error) alert(`Could not merge: ${r.error}`); else { Tabs.flash && Tabs.flash('Merged.'); refreshProject(); }
   }
   function usageLine() {
@@ -352,6 +358,7 @@
       <div class="note">Branch <code>${esc(run.branch || '')}</code> · made from <code>${esc(run.baseBranch || '')}</code>${run.finishedAt ? ` · finished ${new Date(run.finishedAt).toLocaleTimeString()}` : ''}</div>
       ${run.status === 'ready' ? `<div class="row"><button id="outMerge" class="primary">Merge into ${esc(run.baseBranch || 'main')}</button></div>`
         : run.status === 'needswork' ? `<div class="note bad">Not ready: ${esc((o.problems || []).join(' and ') || 'it was not approved')}. Use "Redo" on a part in the plan card, or merge anyway.</div><div class="row"><button id="outMerge" class="ghost warn">Merge anyway</button></div>`
+        : run.status === 'checking' ? '<div class="note">Your project changed since the team started. Council is testing both together before merging…</div>'
         : run.status === 'merged' ? `<div class="note">Merged${o.mergedAnyway ? ' (although it needed work)' : ''}.</div>` : ''}
       ${o.reviews.map(r => `<section class="review"><h3>${esc(r.by)}</h3><div>${md(r.text)}</div></section>`).join('')}
       ${o.diffCut && o.diffCut.length ? `<div class="note">The change was too big to send whole. The reviewer saw these files only by name (it could open them): ${esc(o.diffCut.join(', '))}</div>` : ''}

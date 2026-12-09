@@ -390,3 +390,140 @@ test('finished work that could not be merged is handed to the next agent', OPTS,
     assert.match(fs.readFileSync(path.join(s.p.dir, '.council', 'brief.md'), 'utf8'), /earlier-work\.diff/);
   } finally { agents.runAgent = real; s.end(); }
 });
+
+// A finished team whose part calls lib.hello(). `change` is what happens to main afterwards.
+async function finished({ tests = true, t = 'for (const f of require("fs").readdirSync(".")) if (/^use/.test(f)) require("./" + f);\n' } = {}) {
+  const s = setup({ start: false }), d = s.w.folder;
+  fs.writeFileSync(path.join(d, 'lib.js'), 'exports.hello = () => "hi";\n');
+  fs.writeFileSync(path.join(d, 't.js'), t);
+  if (tests) fs.writeFileSync(path.join(d, 'package.json'), TEST_PKG);
+  git(d, ['add', '-A']); git(d, ['commit', '-qm', 'lib']);
+  s.team.start(s.w.id);
+  await until(() => s.p.status === 'working', 5000);
+  fs.writeFileSync(path.join(s.p.dir, 'use-a.js'), 'require("./lib").hello();\n');
+  s.finish();
+  assert.ok(await until(() => done(s), 30000));
+  assert.strictEqual(s.w.plan.run.status, 'ready');
+  s.commit = (f, text) => { fs.writeFileSync(path.join(d, f), text); git(d, ['add', '-A']); git(d, ['commit', '-qm', f]); return git(d, ['rev-parse', 'HEAD']).trim(); };
+  s.head = () => git(d, ['rev-parse', 'HEAD']).trim();
+  return s;
+}
+
+test('main changed and the mix is broken: not merged, and Redo gets the failing test', OPTS, async () => {
+  const s = await finished(), run = s.w.plan.run;
+  const main = s.commit('lib.js', 'exports.greet = () => "hi";\n');
+  fs.writeFileSync(path.join(run.dir, 'a.txt'), 'typed by hand in the team folder\n');
+  const r = await s.team.mergeToBase(s.w.id);
+  assert.match(r.error, /tests fail together/);
+  assert.strictEqual(s.head(), main, 'your project is unchanged');
+  assert.strictEqual(git(s.w.folder, ['status', '--porcelain', '-uno']).trim(), '');
+  assert.strictEqual(run.status, 'needswork');
+  assert.match(fs.readFileSync(path.join(run.dir, 'a.txt'), 'utf8'), /typed by hand/, 'nothing in the team folder is reset');
+  assert.ok(!fs.existsSync(`${run.dir}-check`), 'the throwaway folder is gone');
+  assert.ok(!s.w.plan.output.files.includes('lib.js'), 'your own change is not shown as the team\'s');
+  const old = s.p.tab;
+  assert.ok(s.team.redo(s.w.id, 'p1', '', '').ok);
+  assert.ok(await until(() => s.p.status === 'working' && s.p.tab !== old, 9000));
+  assert.match(fs.readFileSync(path.join(s.p.dir, '.council', 'brief.md'), 'utf8'), /hello is not a function/);
+  fs.writeFileSync(path.join(s.p.dir, 'use-a.js'), 'require("./lib").greet();\n');
+  s.p.status === 'working' && fs.writeFileSync(path.join(s.p.dir, '.council', 'done.md'), 'DONE\nfixed');
+  assert.ok(await until(() => run.status === 'ready', 30000), 'ready again');
+  assert.ok((await s.team.mergeToBase(s.w.id)).ok);
+  execFileSync(process.execPath, ['t.js'], { cwd: s.w.folder });
+  s.end();
+});
+
+test('a broken mix can still be merged when you insist', OPTS, async () => {
+  const s = await finished();
+  s.commit('lib.js', 'exports.greet = () => "hi";\n');
+  assert.ok((await s.team.mergeToBase(s.w.id)).error);
+  assert.ok((await s.team.mergeToBase(s.w.id)).needForce);
+  assert.ok((await s.team.mergeToBase(s.w.id, true)).ok);
+  s.end();
+});
+
+test('main changed and the mix works: merged exactly as tested', OPTS, async () => {
+  const s = await finished(), run = s.w.plan.run;
+  s.commit('other.txt', 'mine\n');
+  const [r, second] = await Promise.all([s.team.mergeToBase(s.w.id), s.team.mergeToBase(s.w.id)]); // double click
+  assert.ok(r.ok, r.error);
+  assert.ok(second.error);
+  assert.strictEqual(run.status, 'merged');
+  assert.strictEqual(git(s.w.folder, ['rev-parse', 'HEAD^{tree}']), git(s.w.folder, ['rev-parse', 'HEAD^2^{tree}']), 'the merged files are the tested files');
+  assert.ok(['other.txt', 'use-a.js'].every(f => fs.existsSync(path.join(s.w.folder, f))));
+  s.end();
+});
+
+test('main changed but there are no tests: Council asks first', OPTS, async () => {
+  const s = await finished({ tests: false });
+  const main = s.commit('other.txt', 'mine\n');
+  for (let i = 0; i < 2; i++) { // also when asked again later
+    const r = await s.team.mergeToBase(s.w.id);
+    assert.ok(r.needForce && /no "npm test"/.test(r.error), r.error);
+    assert.strictEqual(s.head(), main);
+  }
+  assert.ok((await s.team.mergeToBase(s.w.id, true)).ok);
+  s.end();
+});
+
+test('main changed but the tests may not run: Council asks first', OPTS, async () => {
+  const s = await finished(), real = agents.projectTestSpec;
+  const main = s.commit('other.txt', 'mine\n');
+  agents.projectTestSpec = () => ({ error: 'no sandbox' });
+  try {
+    const r = await s.team.mergeToBase(s.w.id);
+    assert.ok(r.needForce && /could not run safely/.test(r.error), r.error);
+    assert.strictEqual(s.head(), main);
+    assert.strictEqual(s.w.plan.run.status, 'ready');
+  } finally { agents.projectTestSpec = real; }
+  assert.ok((await s.team.mergeToBase(s.w.id)).ok, 'tested and merged once the sandbox is there');
+  s.end();
+});
+
+test('main changes again during the test: not merged until that is tested too', OPTS, async () => {
+  const s = await finished();
+  s.commit('one.txt', '1\n');
+  const real = s.team.runTests;
+  let last;
+  s.team.runTests = async function (run) { const r = await real.call(this, run); last = s.commit('two.txt', '2\n'); return r; };
+  assert.match((await s.team.mergeToBase(s.w.id)).error, /changed again/);
+  assert.strictEqual(s.head(), last);
+  assert.strictEqual(s.w.plan.run.status, 'ready');
+  s.team.runTests = real;
+  assert.ok((await s.team.mergeToBase(s.w.id)).ok);
+  s.end();
+});
+
+const SLOW = 'const fs = require("fs"); if (fs.existsSync("slow.txt")) setTimeout(() => {}, 20000);\n';
+test('stopping the test before the merge, or closing Council, goes back to the reviewed result', OPTS, async () => {
+  const s = await finished({ t: SLOW }), run = s.w.plan.run;
+  const reviewed = s.w.plan.output.head, main = s.commit('slow.txt', 'x\n');
+  const m = s.team.mergeToBase(s.w.id);
+  assert.ok(await until(() => run.status === 'checking' && s.team.tests.size, 5000));
+  assert.ok(s.team.redo(s.w.id, 'p1', '', '').error, 'no Redo meanwhile');
+  assert.ok((await s.team.mergeToBase(s.w.id)).error, 'no second merge meanwhile');
+  s.team.stop(s.w.id);
+  assert.match((await m).error, /stopped/);
+  const back = () => { assert.strictEqual(run.status, 'ready'); assert.strictEqual(git(run.dir, ['rev-parse', 'HEAD']).trim(), reviewed); assert.strictEqual(s.head(), main); assert.ok(!fs.existsSync(`${run.dir}-check`)); };
+  back();
+  s.team.mergeToBase(s.w.id); // again, and now Council closes and starts
+  assert.ok(await until(() => run.status === 'checking' && s.team.tests.size, 5000));
+  s.team.shutdown();
+  await sleep(1000);
+  assert.strictEqual(run.status, 'checking', 'the cut-off test is no result');
+  new Team({ store: s.team.store, boss: s.boss, terminals: s.team.terminals, send() {} });
+  back();
+  s.end();
+});
+
+test('removing the project during the test before the merge leaves both sides as they were', OPTS, async () => {
+  const s = await finished({ t: SLOW }), run = s.w.plan.run;
+  const reviewed = s.w.plan.output.head, main = s.commit('slow.txt', 'x\n');
+  const m = s.team.mergeToBase(s.w.id);
+  assert.ok(await until(() => run.status === 'checking' && s.team.tests.size, 5000));
+  s.team.detach(s.w.id); s.boss.remove(s.w.id);
+  assert.ok((await m).error);
+  assert.strictEqual(git(run.dir, ['rev-parse', 'HEAD']).trim(), reviewed);
+  assert.strictEqual(s.head(), main);
+  s.end();
+});

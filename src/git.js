@@ -89,7 +89,8 @@ class MergeBlocked extends Error {
   constructor(kind, message, files = []) { super(message); this.kind = kind; this.files = files; }
 }
 
-function merge(project, wt, message) {
+/** Throws MergeBlocked when this branch cannot be merged into the project right now. Changes nothing. */
+function checkMerge(project, wt) {
   const cur = git(project, ['rev-parse', '--abbrev-ref', 'HEAD']);
   if (cur !== wt.baseBranch) {
     throw new MergeBlocked('branch', `Your project is on branch "${cur}", but this task was built on "${wt.baseBranch}". Switch back to "${wt.baseBranch}" first.`);
@@ -105,7 +106,20 @@ function merge(project, wt, message) {
       throw new MergeBlocked('dirty', `You have unsaved (uncommitted) changes in ${overlap.join(', ')}, which this task also changes. Commit or undo them first.`, overlap);
     }
   }
-  const r = gitTry(project, ['merge', '--no-ff', '-m', message, wt.branch]);
+}
+
+/**
+ * Merge a task branch into the project. With `base` (a commit that wt.branch already contains) the
+ * result is exactly wt.branch's files, and nothing happens if the project is no longer at `base`.
+ */
+function merge(project, wt, message, base) {
+  checkMerge(project, wt);
+  const r = base
+    ? gitTry(project, ['merge', '--ff-only', git(project, ['commit-tree', `${wt.branch}^{tree}`, '-p', base, '-p', wt.branch, '-m', message])])
+    : gitTry(project, ['merge', '--no-ff', '-m', message, wt.branch]);
+  if (base && r.code !== 0 && git(project, ['rev-parse', 'HEAD']) !== base) {
+    throw new MergeBlocked('moved', `"${wt.baseBranch}" changed again just now. Nothing was merged. Press Merge once more.`);
+  }
   if (r.code !== 0) {
     gitTry(project, ['merge', '--abort']); // never leave the user's project half-merged
     throw new MergeBlocked('failed', `Merge failed and was undone: ${(r.err || r.out).slice(0, 600)}`);
@@ -142,6 +156,6 @@ function removeWorktree(project, dir, branch, deleteBranch) {
 }
 
 module.exports = {
-  status, init, addWorktree, ensureWorktree, commitAll, diff, diffStat, merge, MergeBlocked,
+  status, init, addWorktree, ensureWorktree, commitAll, diff, diffStat, checkMerge, merge, MergeBlocked,
   startSync, markersLeft, finishSync, abortSync, removeWorktree,
 };
