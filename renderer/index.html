@@ -1,116 +1,104 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light" data-jelly="purple">
 <head>
   <meta charset="UTF-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'">
   <title>Council</title>
+  <script src="theme-boot.js"></script>
   <link rel="stylesheet" href="../node_modules/@xterm/xterm/css/xterm.css">
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="look.css">
 </head>
 <body>
-  <canvas id="bg" aria-hidden="true"></canvas>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 16 16"><path d="M2 4.5c0-.8.7-1.5 1.5-1.5h3l1.5 1.8h4.5c.8 0 1.5.7 1.5 1.5v5.7c0 .8-.7 1.5-1.5 1.5h-9c-.8 0-1.5-.7-1.5-1.5z"/></symbol>
+    <symbol id="i-cog" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M3.6 12.4l1.1-1.1M11.3 4.7l1.1-1.1"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 16 16"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.3M8 13.2v1.3M1.5 8h1.3M13.2 8h1.3M3.4 3.4l.9.9M11.7 11.7l.9.9M3.4 12.6l.9-.9M11.7 4.3l.9-.9"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 16 16"><path d="M13 9.6A5.5 5.5 0 0 1 6.4 3a5.5 5.5 0 1 0 6.6 6.6z"/></symbol>
+  </svg>
 
   <div class="app">
-    <!-- Top bar: name, tabs, search -->
+    <!-- Left: Council, your projects, New project and Open folder. Nothing else. -->
+    <aside id="side" class="side">
+      <div class="sidetop">
+        <div class="brand"><canvas id="logoBall" width="22" height="22"></canvas>Council</div>
+        <button id="settingsBtn" class="iconbtn" title="Settings" aria-label="Settings"><svg class="i"><use href="#i-cog"/></svg></button>
+      </div>
+      <section class="box projects">
+        <div class="label">Projects</div>
+        <div id="wsList" class="wslist"></div>
+      </section>
+      <div id="wsNew" class="wsnew hidden">
+        <input id="wsNewName" placeholder="Project name, e.g. Video hiring platform">
+        <div class="row"><button id="wsNewPick" class="primary">Choose its folder…</button><button id="wsNewNoFolder" class="ghost">No folder yet</button></div>
+      </div>
+      <div class="acts">
+        <button id="wsNewBtn" class="primary" title="New project"><svg class="i"><use href="#i-plus"/></svg>New project</button>
+        <button id="openFolderBtn" title="Open a folder as a project"><svg class="i"><use href="#i-folder"/></svg>Open folder</button>
+      </div>
+
+      <!-- Older panels, kept out of sight: other parts of Council still read and update them. -->
+      <div class="legacy" hidden>
+        <div id="projectPath" class="path"></div>
+        <input id="folderInput" class="pathin">
+        <button id="pickBtn"></button><button id="initBtn" class="hidden"></button>
+        <div id="projectNote" class="note"></div>
+        <div id="agents"></div>
+        <button id="newBtn"></button>
+        <div id="taskList"></div>
+        <div id="totals" class="note totals"></div>
+        <button id="bcToggle"></button>
+        <div id="termList" class="termlist"></div>
+        <div id="gauge"><svg id="gaugeSvg"></svg><div id="gaugeTip" class="hidden"></div></div>
+      </div>
+    </aside>
+
+    <!-- Top: tabs, a new tab, update, search, and the look switches -->
     <header class="topbar">
-      <div class="brand"><span class="logo"><i class="c1"></i><i class="c2"></i></span>Council</div>
       <nav id="tabbar" class="tabbar" role="tablist"><div id="tabs" class="tabs"></div><span id="tabInk" class="ink"></span></nav>
       <div class="newtab-wrap">
-        <button id="newTabBtn" class="iconbtn" title="New tab (Ctrl+Shift+T)" aria-label="New tab">+</button>
+        <button id="newTabBtn" class="iconbtn" title="New tab (Ctrl+Shift+T)" aria-label="New tab"><svg class="i"><use href="#i-plus"/></svg></button>
         <div id="newMenu" class="menu hidden" role="menu"></div>
       </div>
       <div class="grow"></div>
-      <div id="gauge" class="gauge" tabindex="0" aria-label="Token use today"><svg id="gaugeSvg" viewBox="0 0 160 42"></svg><div id="gaugeTip" class="gaugetip hidden"></div></div>
       <button id="updateBtn" class="update hidden" title="Install the newer Council and restart it"></button>
       <button id="paletteBtn" class="search" title="Command palette">Search or run a command <kbd>Ctrl Shift P</kbd></button>
+      <div class="looks">
+        <button class="switch" id="themeBtn" role="switch" aria-checked="false" aria-label="Dark mode" title="Light or dark"><span class="knob"><svg class="i sun"><use href="#i-sun"/></svg><svg class="i moon"><use href="#i-moon"/></svg></span></button>
+        <button class="jelly" id="jellyBtn" role="switch" aria-checked="false" aria-label="Green jellyfish" title="Purple or green"><span class="track"><i></i></span></button>
+      </div>
     </header>
-
-    <!-- Sidebar -->
-    <aside id="side" class="side">
-      <section class="box projects">
-        <div class="label">Projects <button id="wsNewBtn" class="small" title="New project">New project</button></div>
-        <div id="wsNew" class="wsnew hidden">
-          <input id="wsNewName" placeholder="Project name, e.g. Video hiring platform">
-          <div class="row"><button id="wsNewPick" class="primary">Choose its folder…</button><button id="wsNewNoFolder" class="ghost">No folder yet</button></div>
-        </div>
-        <div id="wsList" class="wslist"></div>
-      </section>
-
-      <section class="box">
-        <div class="label">Folder</div>
-        <div id="projectPath" class="path">No folder chosen</div>
-        <input id="folderInput" class="pathin" placeholder="Paste or type a folder path, then Enter">
-        <div class="row">
-          <button id="pickBtn">Choose folder…</button>
-          <button id="initBtn" class="hidden">Init git</button>
-        </div>
-        <div id="projectNote" class="note"></div>
-      </section>
-
-      <section class="box">
-        <div class="label">Agents</div>
-        <div id="agents"></div>
-      </section>
-
-      <section class="box grow">
-        <div class="label">Council tasks <button id="newBtn" class="small" title="New council task (Ctrl+Shift+N)">New</button></div>
-        <div id="taskList"></div>
-        <div id="totals" class="note totals"></div>
-      </section>
-
-      <section class="box">
-        <div class="label">Terminals <button id="bcToggle" class="small" title="Show or hide the bar that types one message into many terminals at once">Send to many</button></div>
-        <div id="termList" class="termlist"></div>
-      </section>
-
-      <button id="settingsBtn" class="ghost">Settings</button>
-    </aside>
 
     <!-- Main -->
     <main id="main" class="main">
       <div id="outputPane" class="pane hidden output-view"></div>
       <div id="councilPane" class="pane">
-        <!-- Home: what you need, nothing else -->
-        <div id="empty" class="home boss">
+        <!-- Home: the head agent asks; once you talk, it steps aside and the team map opens -->
+        <div id="empty" class="home boss is-home">
+          <canvas id="sky" class="sky" aria-hidden="true"></canvas>
+          <canvas id="critters" class="critters" aria-hidden="true"></canvas>
           <section class="chatcol">
-            <h1 id="homeTitle">No project open</h1>
-            <p id="homeSub" class="sub">Choose a folder on the left. Terminals work anywhere; council tasks need the folder to be a git repository.</p>
+            <div class="hero"><canvas id="heroBall" class="heroball" width="58" height="58"></canvas><h1 class="ask">What should we make today?</h1></div>
+            <div class="headmini"><canvas id="miniBall" width="30" height="30"></canvas><div class="hm"><b id="homeTitle">No project open</b><span id="homeSub" class="sub"></span></div></div>
             <div id="bossThread" class="bthread" aria-live="polite"></div>
             <div class="bcompose">
-              <textarea id="bossInput" placeholder="Tell the Boss what you want to build or change. Enter sends, Shift+Enter for a new line."></textarea>
+              <textarea id="bossInput" placeholder="Tell the head agent what to build or change"></textarea>
               <div class="bbtns">
                 <button id="bossSendBtn" class="primary">Send</button>
-                <button id="bossPlanBtn" title="Claude Opus reads the project and writes the team plan now (uses more tokens than chat)">Plan it</button>
+                <button id="bossPlanBtn" class="ghost" title="Claude Opus reads the project and writes the team plan now (uses more tokens than chat)">Plan it</button>
               </div>
             </div>
+            <div id="where" class="where"></div>
           </section>
           <section class="mapcol">
             <div class="maphead"><span>Team map</span><span id="mapHint" class="note">Scroll to zoom, drag to move, click an agent to open its tab</span></div>
             <div id="mapWrap" class="mapwrap"><svg id="teamMap" xmlns="http://www.w3.org/2000/svg"></svg><div id="mapTip" class="maptip hidden"></div></div>
             <div id="planCard" class="plancard"></div>
           </section>
-          <details class="more"><summary>Quick start and recent tasks</summary>
-          <div class="cols">
-            <section>
-              <h2>Start</h2>
-              <div id="startList" class="actions"></div>
-            </section>
-            <section>
-              <h2>Recent tasks</h2>
-              <div id="recentList" class="recent"></div>
-            </section>
-          </div>
-
-          <section class="howto">
-            <h2>How a council task runs</h2>
-            <ol>
-              <li>Opus writes a plan for your request.</li>
-              <li>GPT critiques it. They revise until both agree, or you decide.</li>
-              <li>Both vote on who builds it: Sonnet for small changes, Opus or GPT for larger ones.</li>
-              <li>The builder works on its own branch. The other model reviews the diff.</li>
-              <li>You merge it, ask for rework, or reject it.</li>
-            </ol>
-          </section>
+          <details class="more" hidden><summary>Quick start and recent tasks</summary>
+            <div id="startList" class="actions"></div>
+            <div id="recentList" class="recent"></div>
           </details>
         </div>
 
@@ -170,9 +158,9 @@
   <script src="motion.js"></script>
   <script src="../node_modules/@xterm/xterm/lib/xterm.js"></script>
   <script src="../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
-  <script src="bg.js"></script>
   <script src="renderer.js"></script>
   <script src="tabs.js"></script>
   <script src="boss.js"></script>
+  <script src="look.js"></script>
 </body>
 </html>

@@ -5,7 +5,7 @@
   const $ = id => document.getElementById(id);
   const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const AG = {
-    boss: { name: 'Boss', model: 'Sonnet chats, Opus plans', cls: 'claude', kind: 'claude' },
+    boss: { name: 'Head agent', model: 'Sonnet chats, Opus plans', cls: 'claude', kind: 'claude' },
     opus: { name: 'Opus', model: 'Claude Opus', cls: 'claude', kind: 'claude' },
     sonnet: { name: 'Sonnet', model: 'Claude Sonnet', cls: 'sonnet', kind: 'claude' },
     claude: { name: 'Claude', model: 'Claude (its default model)', cls: 'claude', kind: 'claude', mapOnly: true },
@@ -60,7 +60,8 @@
     renderList(); renderChat(); renderMap(); renderPlan();
     await refreshProject();
     if (gen !== entering) return;
-    if (!w.folder) $('homeSub').textContent = 'This project has no folder yet. Choose one on the left (or paste a path) before agents start work.';
+    if (!w.folder) $('homeSub').textContent = 'No folder yet: agents need one before they start work.';
+    window.dispatchEvent(new Event('council:view'));
     await Tabs.setWorkspace(w);
     if (gen !== entering) return;
     renderMap(); // drawn again now: before setWorkspace the tab list was still the previous project's
@@ -78,6 +79,14 @@
     $('bossInput').focus();
   }
   $('wsNewPick').onclick = () => create(true);
+  $('openFolderBtn').onclick = async () => {
+    const w = await api.wsCreate('', true); // the project takes the folder's name
+    if (!w) return;
+    const r = await api.wsList(); list = r.list;
+    await enter(list.find(x => x.id === w.id));
+    $('bossInput').focus();
+  };
+  window.councilCur = () => cur; // the look (look.js) reads which project is open
   $('wsNewNoFolder').onclick = () => create(false);
   $('wsNewName').onkeydown = e => { if (e.key === 'Enter') create(true); if (e.key === 'Escape') showNew(false); };
 
@@ -96,7 +105,7 @@
   };
 
   // ---------- Boss chat ----------
-  const WHO = { you: ['You', ''], boss: ['Boss', 'Claude Opus'], gpt: ['Reviewer', 'GPT'], system: ['Council', ''] };
+  const WHO = { you: ['You', ''], boss: ['Head agent', 'Claude Opus'], gpt: ['Reviewer', 'GPT'], system: ['Council', ''] };
   function md(s) {
     return esc(s).replace(/```[\w-]*\n([\s\S]*?)```/g, (_, c) => `<pre>${c}</pre>`)
       .replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
@@ -107,13 +116,13 @@
   api.on('bossLive', l => { live[l.ws] = l.text; if (cur && cur.id === l.ws) renderChat(); });
   function renderChat() {
     const th = $('bossThread');
-    if (!cur) { th.innerHTML = '<div class="note">Create a project on the left to talk to the Boss.</div>'; shown = 0; return; }
+    if (!cur) { th.innerHTML = '<div class="note">Create a project on the left to talk to the head agent.</div>'; shown = 0; window.dispatchEvent(new Event('council:view')); return; }
     const msgs = cur.chat || [];
     const html = msgs.map((m, i) => {
       const [n, sub0] = WHO[m.who] || [m.who, ''];
       const sub = m.who !== 'boss' ? sub0 : m.by === 'sonnet' ? 'Claude Sonnet' : m.by === 'app' ? '' : sub0;
       return `<div class="bmsg ${m.who} ${i >= shown && shown ? 'rise' : ''}"><div class="bwho">${n}${sub ? `<span>${sub}</span>` : ''}</div><div class="btext">${md(m.text)}</div></div>`;
-    }).join('') + (cur.thinking ? `<div class="bmsg thinking ${cur.thinking}"><div class="bwho">${cur.thinking === 'gpt' ? 'Reviewer<span>GPT</span>' : cur.thinking === 'plan' ? 'Boss<span>Claude Opus</span>' : 'Boss<span>Claude Sonnet</span>'}</div><div class="btext"><span class="dots"><i></i><i></i><i></i></span> ${cur.thinking === 'gpt' ? 'checking the plan' : cur.thinking === 'plan' ? 'reading the project and writing the plan' : 'thinking'}${live[cur.id] ? `<div class="livetext">${md(live[cur.id].slice(-1800))}</div>` : ''}</div></div>` : '');
+    }).join('') + (cur.thinking ? `<div class="bmsg thinking ${cur.thinking}"><div class="bwho">${cur.thinking === 'gpt' ? 'Reviewer<span>GPT</span>' : cur.thinking === 'plan' ? 'Head agent<span>Claude Opus</span>' : 'Head agent<span>Claude Sonnet</span>'}</div><div class="btext"><span class="dots"><i></i><i></i><i></i></span> ${cur.thinking === 'gpt' ? 'checking the plan' : cur.thinking === 'plan' ? 'reading the project and writing the plan' : 'thinking'}${live[cur.id] ? `<div class="livetext">${md(live[cur.id].slice(-1800))}</div>` : ''}</div></div>` : '');
     const atEnd = th.scrollHeight - th.scrollTop - th.clientHeight < 80;
     th.innerHTML = html;
     if (atEnd || msgs.length > shown) th.scrollTop = th.scrollHeight;
@@ -124,6 +133,7 @@
     b.classList.toggle('stop', !!cur.thinking);
     $('bossPlanBtn').disabled = !!cur.thinking;
     if (!cur.thinking) delete live[cur.id];
+    window.dispatchEvent(new Event('council:view')); // home or working layout (look.js)
   }
   async function send(plan) {
     if (cur && cur.thinking) { $('bossSendBtn').disabled = true; await api.bossStop(cur.id); return; }
@@ -223,11 +233,7 @@
     }
     if (r && r.error) alert(`Could not merge: ${r.error}`); else { Tabs.flash && Tabs.flash('Merged.'); refreshProject(); }
   }
-  function usageLine() {
-    const u = (cur && cur.usage) || {};
-    const parts = Object.entries(u).map(([k, v]) => `${(AG[k] || { name: k }).name} ${(v.tokens / 1000).toFixed(1)}k`);
-    return parts.length ? `<div class="note uline">Boss chat so far: ${parts.join(' · ')} tokens</div>` : '';
-  }
+  function usageLine() { return ''; } // token counts are no longer shown (they stay in the saved data)
 
   // ---------- live team map ----------
   const NS = 'http://www.w3.org/2000/svg';
@@ -239,7 +245,7 @@
       // only this project's tabs: while switching, the tab bar can still hold the previous project's
       : Tabs.list().filter(t => cur && t.ws === cur.id).map(t => ({ id: t.id, agent: t.kind === 'codex' ? 'gpt' : t.kind === 'local' ? 'local' : t.kind === 'claude' ? (t.model === 'sonnet' ? 'sonnet' : t.model === 'opus' ? 'opus' : 'claude') : 'shell', title: t.title, tab: t }));
     const n = items.length, cols = Math.min(n, 3), gapX = 240, gapY = 170;
-    nodes = [{ id: 'boss', agent: 'boss', title: cur ? cur.name : 'Boss', x: 0, y: 40, boss: true }];
+    nodes = [{ id: 'boss', agent: 'boss', title: cur ? cur.name : 'Head agent', x: 0, y: 40, boss: true }];
     items.forEach((it, i) => {
       const row = Math.floor(i / cols), inRow = Math.min(cols, n - row * cols), col = i % cols;
       nodes.push({ ...it, x: (col - (inRow - 1) / 2) * gapX, y: 230 + row * gapY });
@@ -286,7 +292,7 @@
       svg('circle', { r: nd.boss ? 34 : 26, class: 'core' }, g);
       const ig = svg('g', { class: 'ico', transform: nd.boss ? 'scale(1.4)' : '' }, g); icon(ig, nd.agent);
       const t1 = svg('text', { y: (nd.boss ? 34 : 26) + 20, 'text-anchor': 'middle', class: 'lbl' }, g);
-      t1.textContent = nd.boss ? `Boss · ${a.model}` : nd.title.length > 26 ? nd.title.slice(0, 25) + '…' : nd.title;
+      t1.textContent = nd.boss ? `Head agent · ${a.model}` : nd.title.length > 26 ? nd.title.slice(0, 25) + '…' : nd.title;
       const t2 = svg('text', { y: (nd.boss ? 34 : 26) + 36, 'text-anchor': 'middle', class: 'sub' }, g);
       t2.textContent = nd.boss ? (working ? (cur.thinking === 'gpt' ? 'GPT is reviewing the plan' : cur.thinking === 'plan' ? 'writing the plan…' : 'thinking…') : cur && cur.plan && cur.plan.run ? (RUNST[cur.plan.run.status] || cur.name) : cur ? cur.name : '')
         : needs ? `${a.name} · needs your OK` : `${a.name}${nd.part ? ` · ${nd.part.status ? waitText(cur.plan, nd.part) || PST[nd.part.status] || nd.part.status : nd.part.difficulty}` : ''}`;
@@ -299,7 +305,7 @@
   function tip(nd, a, e) {
     const el = $('mapTip'), r = $('mapWrap').getBoundingClientRect();
     const p = nd.part;
-    el.innerHTML = nd.boss ? `<b>Boss</b> · ${a.model}<br>Plans the team, checks the work, merges at the end.<br><span>Uses ${ACCOUNT.claude}</span>`
+    el.innerHTML = nd.boss ? `<b>Head agent</b> · ${a.model}<br>Plans the team, checks the work, merges at the end.<br><span>Uses ${ACCOUNT.claude}</span>`
       : `<b>${esc(nd.title)}</b> · ${a.name} (${a.model})${p ? `<br>${esc(p.goal)}<br><span>Files: ${esc(p.files.join(', ') || 'not set')}</span><br><span>Why ${a.name}: ${esc(p.why)}</span>` : ''}<br><span>Uses ${ACCOUNT[nd.agent] || 'nothing (a plain terminal)'}</span><br><i>Click to open its tab</i>`;
     el.style.left = `${Math.min(r.width - 260, e.clientX - r.left + 14)}px`; el.style.top = `${e.clientY - r.top + 14}px`;
     el.classList.remove('hidden');
@@ -367,45 +373,6 @@
       <section><h3>Files changed</h3><pre>${esc(o.files || '')}</pre></section></div>`;
     const m = $('outMerge'); if (m) m.onclick = mergeTeam;
   };
-
-  // ---------- token gauge: one ring per model, today's use ----------
-  const GCOL = { opus: '#d9774f', sonnet: '#8197e8', gpt: '#2fb27b', local: '#9a8ad8' };
-  const GNAME = { opus: 'Opus', sonnet: 'Sonnet', gpt: 'GPT', local: 'Qwen' };
-  const GSCALE = { opus: 3e6, sonnet: 3e6, gpt: 2e6, local: 2e6 }; // a full ring; only a rough guide
-  const fmt = n => n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n || 0);
-  let usage = null;
-  async function refreshGauge() {
-    try { usage = await api.usage(); } catch { return; }
-    if (!usage) return;
-    const sv = $('gaugeSvg'); sv.innerHTML = '';
-    const keys = ['opus', 'sonnet', 'gpt', 'local'];
-    keys.forEach((k, i) => {
-      const cx = 20 + i * 40, r = 12.5, c = 2 * Math.PI * r;
-      const m = usage.models[k] || {};
-      let frac = Math.min(1, (m.tokens || 0) / GSCALE[k]);
-      if (k === 'gpt' && usage.gptLimits && usage.gptLimits.fiveHour) frac = Math.min(1, (usage.gptLimits.fiveHour.usedPercent || 0) / 100);
-      const col = frac > 0.85 ? '#e5646a' : frac > 0.6 ? '#d9a548' : GCOL[k];
-      svg('circle', { cx, cy: 16, r, class: 'gtrack' }, sv);
-      const arc = svg('circle', { cx, cy: 16, r, class: 'garc', stroke: col, 'stroke-dasharray': `${c * frac} ${c}`, transform: `rotate(-90 ${cx} 16)` }, sv);
-      arc.style.transition = 'stroke-dasharray .8s ease';
-      svg('text', { x: cx, y: 19, 'text-anchor': 'middle', class: 'gval' }, sv).textContent = k === 'gpt' && usage.gptLimits && usage.gptLimits.fiveHour ? `${Math.round(usage.gptLimits.fiveHour.usedPercent)}%` : fmt(m.tokens);
-      svg('text', { x: cx, y: 39, 'text-anchor': 'middle', class: 'glbl' }, sv).textContent = GNAME[k];
-    });
-  }
-  function gaugeTip() {
-    if (!usage) return '';
-    const row = k => { const m = usage.models[k] || {}; return `<div><span class="wdot" style="background:${GCOL[k]}"></span><b>${GNAME[k]}</b> ${fmt(m.tokens)} tokens today${m.cached ? ` <span class="note">(+${fmt(m.cached)} re-read from cache, cheap)</span>` : ''}</div>`; };
-    const L = usage.gptLimits, when = t => t ? new Date(t).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }) : '?';
-    return `<div class="gt-h">Token use today</div>${['opus', 'sonnet', 'gpt', 'local'].map(row).join('')}
-      ${L ? `<div class="gt-h">GPT plan limits</div>
-        ${L.fiveHour ? `<div>5-hour window: <b>${Math.round(L.fiveHour.usedPercent)}%</b> used${L.fiveHour.reset ? ' (it has reset)' : `, resets ${when(L.fiveHour.resetsAt)}`}</div>` : ''}
-        ${L.weekly ? `<div>Weekly: <b>${Math.round(L.weekly.usedPercent)}%</b> used${L.weekly.reset ? ' (it has reset)' : `, resets ${when(L.weekly.resetsAt)}`}</div>` : ''}` : ''}
-      <div class="note">Claude limits are not in its logs: see claude.ai → Settings → Usage. Qwen is free.</div>`;
-  }
-  const gEl = $('gauge');
-  gEl.onmouseenter = gEl.onfocus = () => { $('gaugeTip').innerHTML = gaugeTip(); $('gaugeTip').classList.remove('hidden'); };
-  gEl.onmouseleave = gEl.onblur = () => $('gaugeTip').classList.add('hidden');
-  refreshGauge(); setInterval(refreshGauge, 60000);
 
   // ---------- after a reload: show team agents that are still running ----------
   async function reattach() {

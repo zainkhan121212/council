@@ -355,7 +355,7 @@ window.Tabs = (() => {
       t.resume = false; t.term.writeln('\x1b[2mNo earlier conversation here; starting a new one.\x1b[0m'); start(t); return;
     }
     if (t.team) { // Council closes a team agent when its part is done (or stopped): the Boss chat says which
-      t.term.writeln('\r\n\x1b[2mThis agent has finished. Council closed it; see the Boss chat on Home for the result. You can close this tab.\x1b[0m');
+      t.term.writeln('\r\n\x1b[2mThis agent has finished. Council closed it; see the head agent chat on Home for the result. You can close this tab.\x1b[0m');
       renderBar(); return;
     }
     t.term.writeln(`\r\n\x1b[2mExited with code ${code}. Press Enter to start it again, or close the tab.\x1b[0m`);

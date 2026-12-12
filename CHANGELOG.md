@@ -3,6 +3,20 @@
 Each version has a git tag (`v0.6.10`, …) and, from 0.6.10 on, a GitHub Release with its installer.
 Versions 0.5.0 to 0.6.9 were never committed one by one; their work is in the 0.6.10 commit.
 
+## 0.7.0 (2026-12-12)
+
+A new look. Everything Council does stays the same; only the screen changed.
+
+- Light mode: ink on paper, a dithered sky with poles and wires, and small pixel crabs that run from your mouse and scatter when you click.
+- Dark mode: the same sky at night, with purple ASCII jellyfish drifting from bottom left to top right. A small switch next to it turns them cyber green. Council remembers both choices. Terminals stay dark in both modes.
+- The switch between light and dark grows out of the switch as a circle.
+- An opening when Council starts: a line, two doors, then "Welcome to Council" melts away behind glass. Click to skip. It plays once per start, and not at all if Windows is set to reduce motion.
+- Home is the head agent (before: "Boss") asking "What should we make today?". Once a project has a chat or a plan, the head agent moves to the left and the team map opens on the right.
+- The left side shows only your projects, New project and Open folder. Open folder makes a project from a folder, named after it. The folder, agents, tasks and terminals boxes and the token counter are gone from the screen; their features are still in the tabs, the + menu and the command search (Ctrl Shift P).
+- Rounded shapes and a new font, Schibsted Grotesk. The fonts ship inside Council (no internet needed); their license is in `renderer/fonts/OFL.txt`.
+
+Known limits: the moving creatures use some graphics power while Home is open (they stop in other tabs and when the window is hidden).
+
 ## 0.6.13 (2026-12-10)
 
 Covers the open limits of 0.6.12, and what a first team run with real agents showed.

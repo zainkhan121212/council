@@ -78,13 +78,14 @@ async function refreshProject() {
   const note = $('projectNote');
   $('initBtn').classList.add('hidden');
   let sub;
-  if (!st) { note.textContent = ''; sub = 'Choose a folder on the left. Terminals work anywhere; council tasks need the folder to be a git repository.'; }
-  else if (!st.repo) { note.textContent = 'Not a git repository. Council tasks need git.'; $('initBtn').classList.remove('hidden'); sub = `${state.project} is not a git repository yet. Use Init git on the left to start council tasks here.`; }
-  else if (!st.hasCommit) { note.textContent = 'Git repository with no commits yet.'; $('initBtn').classList.remove('hidden'); sub = `${state.project} has no commits yet. Init git commits the current files so tasks can branch from them.`; }
-  else { note.textContent = `On branch ${st.branch}`; sub = `${state.project}, on branch ${st.branch}. Terminals open here.`; }
+  if (!st) { note.textContent = ''; sub = 'No folder yet. Use Open folder on the left.'; }
+  else if (!st.repo) { note.textContent = 'Not a git repository. Council tasks need git.'; $('initBtn').classList.remove('hidden'); sub = `${state.project} · not in git yet (Council offers to set it up when the team starts)`; }
+  else if (!st.hasCommit) { note.textContent = 'Git repository with no commits yet.'; $('initBtn').classList.remove('hidden'); sub = `${state.project} · git has no commits yet (Council offers to commit the files when the team starts)`; }
+  else { note.textContent = `On branch ${st.branch}`; sub = `${state.project} · branch ${st.branch}`; }
   $('homeTitle').textContent = state.wsName || (state.project ? state.project.split(/[\\/]/).filter(Boolean).pop() : 'No project open');
   $('homeTitle').title = $('homeTitle').textContent; // the full name when a long one is cut short
   $('homeSub').textContent = sub;
+  window.dispatchEvent(new Event('council:view')); // the look (look.js) redraws the line under the message box
 }
 
 let agentsMissing = false;
